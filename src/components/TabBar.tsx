@@ -2,6 +2,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { Compass, Heart, Sparkles, MessageSquareHeart, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
+import { useApp } from "@/lib/store";
 
 const tabs = [
   { to: "/discover", label: "探索", en: "Discover", icon: Compass },
@@ -14,6 +15,11 @@ const tabs = [
 export function TabBar() {
   const { pathname } = useLocation();
   const t = useT();
+  const totalUnread = useApp((s) =>
+    s.matches
+      .filter((m) => !s.blocked.includes(m.personId))
+      .reduce((sum, m) => sum + (m.unread || 0), 0),
+  );
   const activeIdx = tabs.findIndex((t) => pathname.startsWith(t.to));
   return (
     <nav className="absolute bottom-0 inset-x-0 h-[78px] glass-strong border-t border-primary/15 px-2 pt-2 pb-4 z-30">
@@ -24,13 +30,20 @@ export function TabBar() {
           style={{ left: `calc(${activeIdx * 20}% + 10%)`, transform: "translateX(-50%)" }}
         />
         {tabs.map(({ to, label, en, icon: Icon }) => (
-          <NavLink key={to} to={to} className="ripple press flex flex-col items-center justify-center gap-1 rounded-2xl">
+          <NavLink key={to} to={to} className="ripple press relative flex flex-col items-center justify-center gap-1 rounded-2xl">
             {({ isActive }) => (
               <>
-                <Icon className={cn(
-                  "h-5 w-5 transition-all duration-300",
-                  isActive ? "text-primary scale-125 drop-shadow-[0_0_8px_hsl(var(--primary))]" : "text-muted-foreground"
-                )} />
+                <div className="relative">
+                  <Icon className={cn(
+                    "h-5 w-5 transition-all duration-300",
+                    isActive ? "text-primary scale-125 drop-shadow-[0_0_8px_hsl(var(--primary))]" : "text-muted-foreground"
+                  )} />
+                  {to === "/matches" && totalUnread > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose text-[9px] font-bold text-white grid place-items-center animate-pop-in">
+                      {totalUnread > 99 ? "99+" : totalUnread}
+                    </span>
+                  )}
+                </div>
                 <span className={cn("text-[10px]", isActive ? "text-primary font-medium" : "text-muted-foreground")}>{t(label, en)}</span>
               </>
             )}

@@ -1,58 +1,760 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
+import { ME, PEOPLE, POSTS } from "@/lib/mock";
+import {
+  DEFAULT_PREFERENCE_WEIGHTS,
+  updatePreferencesFromSwipe,
+  type PreferenceWeights,
+} from "@/lib/matching";
+import { DEFAULT_SOUL_PROFILE, type SoulProfile } from "@/lib/aiEngine";
 
-type Stage = "wallet" | "onboarding" | "app";
+export type Stage = "wallet" | "onboarding" | "app";
+export type PlanTier = "Free" | "Basic" | "Premium";
+export type SwipeKind = "like" | "pass" | "super";
+export type DiscoverMode = "normal" | "blind" | "passport" | "quiz";
 
-type State = {
-  stage: Stage;
-  wallet: { name: string; address: string } | null;
-  nickname: string;
-  tags: string[];
-  photos: number;
-  verified: boolean;
-  verifiedAt: number | null;
-  blocked: string[];
+export type PostQuote = {
+  postId: string;
+  author: string;
+  text: string;
+};
+
+export type ChatMsg = {
+  id: string;
+  text: string;
+  mine: boolean;
+  loved?: boolean;
+  createdAt: number;
+  audioDataUrl?: string;
+  audioSec?: number;
+  postQuote?: PostQuote;
+  read?: boolean;
+};
+
+export type MatchRecord = {
+  personId: string;
+  matchedAt: number;
+  expiresAt: number;
+  extended?: boolean;
+  unread: number;
+  isBlind?: boolean;
+  blindMessagesCount?: number;
+  mode?: DiscoverMode;
+};
+
+export type NotificationType = "match" | "message" | "super" | "topic" | "boost";
+
+export type NotificationItem = {
+  id: string;
+  type: NotificationType;
+  text: string;
+  createdAt: number;
+  read: boolean;
+  targetPath?: string;
+};
+
+export type PrivacySettings = {
+  showCity: boolean;
+  showOnline: boolean;
+  incognito: boolean;
+};
+
+export type PostComment = {
+  id: string;
+  author: string;
+  avatar: string;
+  text: string;
+  createdAt: number;
+};
+
+export type FeedPost = {
+  id: string;
+  authorId?: string;
+  author: string;
+  avatar: string;
+  createdAt: number;
+  text: string;
+  likes: number;
+  liked: boolean;
+  activityTag?: string;
+  imageUrl?: string;
+  commentsList: PostComment[];
+};
+
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+
+function todayDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function genId(prefix: string) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildSeededGreeting(personId: string): string {
+  const person = PEOPLE.find((p) => p.id === personId);
+  if (!person) return "嗨！很高興認識你 👋";
+  const tag = person.tags[0];
+  return `嗨！很高興配對成功 👋 我最近「${person.prompt.a}」，你也喜歡${tag}嗎？`;
+}
+
+function createInitialPosts(now = Date.now()): FeedPost[] {
+  const authorMap: Record<string, string> = {
+    po1: "p0",
+    po2: "p1",
+    po3: "p2",
+    po4: "p4",
+  };
+  const tagMap: Record<string, string> = {
+    po1: "喝咖啡",
+    po2: "攝影",
+    po3: "旅行",
+    po4: "連線寫 code",
+  };
+  const timeOffsets: Record<string, number> = {
+    po1: 2 * HOUR,
+    po2: 5 * HOUR,
+    po3: 24 * HOUR,
+    po4: 48 * HOUR,
+  };
+  const seededComments: Record<string, PostComment[]> = {
+    po1: [
+      { id: "c1", author: "Aiden", avatar: "🦊", text: "這朵雲也太可愛，在哪一間咖啡廳？", createdAt: now - 90 * 60000 },
+      { id: "c2", author: "檸檬", avatar: "🍓", text: "+1 我也想吃草莓蛋糕 🍰", createdAt: now - 40 * 60000 },
+    ],
+    po2: [
+      { id: "c3", author: "小雨", avatar: "🌸", text: "我想報名街拍！周末天氣不錯", createdAt: now - 3 * HOUR },
+    ],
+    po3: [
+      { id: "c4", author: "星野", avatar: "🌙", text: "東京便利商店的熱玉米濃湯真的救命 🌽", createdAt: now - 16 * HOUR },
+    ],
+    po4: [
+      { id: "c5", author: "Aiden", avatar: "🦊", text: "lofi + 雨聲寫 code 效率直接翻倍 🎧", createdAt: now - 28 * HOUR },
+    ],
+  };
+
+  return POSTS.map((p) => ({
+    id: p.id,
+    authorId: authorMap[p.id],
+    author: p.author,
+    avatar: p.avatar,
+    createdAt: now - (timeOffsets[p.id] ?? 2 * HOUR),
+    text: p.text,
+    likes: p.likes,
+    liked: p.liked,
+    activityTag: tagMap[p.id],
+    commentsList: seededComments[p.id] ?? [],
+  }));
+}
+
+function createInitialDemoData(now = Date.now()) {
+  const matches: MatchRecord[] = [
+    {
+      personId: "p0",
+      matchedAt: now - 1 * HOUR,
+      expiresAt: now + 23 * HOUR,
+      unread: 2,
+      mode: "normal",
+    },
+    {
+      personId: "p1",
+      matchedAt: now - 2 * HOUR,
+      expiresAt: now + 22 * HOUR,
+      unread: 0,
+      mode: "normal",
+    },
+    {
+      personId: "p2",
+      matchedAt: now - 3 * HOUR,
+      expiresAt: now + 21 * HOUR,
+      unread: 1,
+      mode: "normal",
+    },
+    {
+      personId: "p3",
+      matchedAt: now - 6 * HOUR,
+      expiresAt: now + 18 * HOUR,
+      unread: 0,
+      mode: "normal",
+    },
+  ];
+
+  const messagesByPerson: Record<string, ChatMsg[]> = {
+    p0: [
+      { id: "seed_p0_1", text: "嗨！很高興認識你 👋", mine: false, createdAt: now - 12 * 60000 },
+      { id: "seed_p0_2", text: "你好～看到你也喜歡攝影!", mine: true, read: true, createdAt: now - 8 * 60000 },
+      { id: "seed_p0_3", text: "哈囉～你也喜歡爬山！", mine: false, createdAt: now - 2 * 60000 },
+    ],
+    p1: [
+      { id: "seed_p1_1", text: "Hi！你也喜歡在咖啡廳工作嗎 ☕️", mine: true, read: true, createdAt: now - 20 * 60000 },
+      { id: "seed_p1_2", text: "你今天有空嗎？", mine: false, createdAt: now - 5 * 60000 },
+    ],
+    p2: [
+      { id: "seed_p2_1", text: "看到你的介紹好有趣！", mine: true, read: true, createdAt: now - 70 * 60000 },
+      { id: "seed_p2_2", text: "❤️", mine: false, createdAt: now - 60 * 60000 },
+    ],
+    p3: [
+      { id: "seed_p3_1", text: "看到你的照片，超有質感", mine: false, createdAt: now - 4 * HOUR },
+    ],
+  };
+
+  const notifications: NotificationItem[] = [
+    {
+      id: "n1",
+      type: "match",
+      text: "你和小雨配對成功！",
+      createdAt: now - 60 * 1000,
+      read: false,
+      targetPath: "/chat/p0",
+    },
+    {
+      id: "n2",
+      type: "message",
+      text: "Aiden 傳了訊息給你",
+      createdAt: now - 10 * 60000,
+      read: false,
+      targetPath: "/chat/p1",
+    },
+    {
+      id: "n3",
+      type: "super",
+      text: "檸檬給了你 Super Like ⭐",
+      createdAt: now - 60 * 60000,
+      read: false,
+      targetPath: "/discover",
+    },
+    {
+      id: "n4",
+      type: "topic",
+      text: "今日話題：你最理想的週末？",
+      createdAt: now - 3 * HOUR,
+      read: true,
+      targetPath: "/discover",
+    },
+  ];
+
+  return {
+    blocked: [] as string[],
+    swiped: {} as Record<string, SwipeKind>,
+    matches,
+    messagesByPerson,
+    notifications,
+    boostUntil: null as number | null,
+    quizAnswers: [] as number[],
+    quizPersona: null as string | null,
+    preferenceWeights: { ...DEFAULT_PREFERENCE_WEIGHTS },
+    agentGreetedIds: [] as string[],
+    admirerIds: ["p4", "p5", "p6", "p7", "p8", "p9"],
+    dailySwipes: { date: todayDateKey(), count: 0 },
+    posts: createInitialPosts(now),
+  };
+}
+
+const DEFAULT_PRIVACY: PrivacySettings = {
+  showCity: true,
+  showOnline: true,
+  incognito: false,
+};
+
+function createInitialState() {
+  return {
+    stage: "wallet" as Stage,
+    wallet: null as { name: string; address: string } | null,
+    nickname: "",
+    tags: [] as string[],
+    photos: 0,
+    bio: ME.bio,
+    avatarDataUrl: null as string | null,
+    photoUrls: [] as string[],
+    verified: false,
+    verifiedAt: null as number | null,
+    privacy: { ...DEFAULT_PRIVACY },
+    plan: "Free" as PlanTier,
+    planExpiresAt: null as number | null,
+    soulProfile: { ...DEFAULT_SOUL_PROFILE },
+    agentEnabled: true,
+    ...createInitialDemoData(),
+  };
+}
+
+export type State = ReturnType<typeof createInitialState> & {
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
   setNickname: (n: string) => void;
   setTags: (t: string[]) => void;
   setPhotos: (n: number) => void;
+  setBio: (bio: string) => void;
+  setAvatarDataUrl: (url: string | null) => void;
+  addPhotoUrl: (url: string) => void;
+  removePhotoUrl: (index: number) => void;
   setVerified: (v: boolean) => void;
   toggleBlock: (id: string) => void;
+  updatePrivacy: (patch: Partial<PrivacySettings>) => void;
+  setPlan: (plan: PlanTier, expiresAt?: number | null) => void;
+  setSoulProfile: (patch: Partial<SoulProfile>) => void;
+  setAgentEnabled: (on: boolean) => void;
+  agentGreetPerson: (personId: string, opener: string) => void;
+  acceptAdmirer: (personId: string) => { matched: boolean; match?: MatchRecord };
+  dismissAdmirer: (personId: string) => void;
+  addPost: (post: { text: string; activityTag?: string; imageUrl?: string }) => void;
+  toggleLikePost: (postId: string) => void;
+  addCommentToPost: (postId: string, text: string) => void;
+  recordSwipe: (
+    personId: string,
+    kind: SwipeKind,
+    opts?: { isBlind?: boolean; mode?: DiscoverMode; forceMatch?: boolean },
+  ) => { matched: boolean; match?: MatchRecord };
+  undoSwipe: (personId: string) => void;
+  resetSwipes: () => void;
+  unmatch: (personId: string) => void;
+  extendMatch: (personId: string) => boolean;
+  addMessage: (
+    personId: string,
+    msg: {
+      text: string;
+      mine: boolean;
+      loved?: boolean;
+      markRead?: boolean;
+      audioDataUrl?: string;
+      audioSec?: number;
+      postQuote?: PostQuote;
+      read?: boolean;
+    },
+  ) => ChatMsg;
+  toggleLoveMessage: (personId: string, msgId: string) => void;
+  markChatRead: (personId: string) => void;
+  pushNotification: (n: Omit<NotificationItem, "id" | "createdAt" | "read"> & { read?: boolean }) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  activateBoost: () => void;
+  setQuizResult: (answers: number[], persona: string) => void;
+  clearQuiz: () => void;
+  resetDemoData: () => void;
   reset: () => void;
-};
-
-const initial = {
-  stage: "wallet" as Stage,
-  wallet: null,
-  nickname: "",
-  tags: [] as string[],
-  photos: 0,
-  verified: false,
-  verifiedAt: null as number | null,
-  blocked: [] as string[],
 };
 
 export const useApp = create<State>()(
   persist(
     (set, get) => ({
-      ...initial,
+      ...createInitialState(),
       setStage: (stage) => set({ stage }),
       setWallet: (wallet) => set({ wallet }),
       setNickname: (nickname) => set({ nickname }),
       setTags: (tags) => set({ tags }),
       setPhotos: (photos) => set({ photos }),
+      setBio: (bio) => set({ bio }),
+      setAvatarDataUrl: (avatarDataUrl) => set({ avatarDataUrl }),
+      addPhotoUrl: (url) =>
+        set((s) => {
+          const next = [...s.photoUrls, url].slice(0, 6);
+          return { photoUrls: next, photos: Math.max(s.photos, next.length) };
+        }),
+      removePhotoUrl: (index) =>
+        set((s) => {
+          const next = s.photoUrls.filter((_, i) => i !== index);
+          return { photoUrls: next, photos: next.length };
+        }),
       setVerified: (verified) =>
         set({ verified, verifiedAt: verified ? Date.now() : null }),
       toggleBlock: (id) => {
         const cur = get().blocked;
-        set({ blocked: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
+        set({
+          blocked: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
+        });
       },
-      reset: () => set(initial),
+      updatePrivacy: (patch) =>
+        set((s) => ({ privacy: { ...s.privacy, ...patch } })),
+      setPlan: (plan, expiresAt = null) => set({ plan, planExpiresAt: expiresAt }),
+      setSoulProfile: (patch) =>
+        set((s) => ({ soulProfile: { ...s.soulProfile, ...patch } })),
+      setAgentEnabled: (agentEnabled) => set({ agentEnabled }),
+
+      agentGreetPerson: (personId, opener) => {
+        const state = get();
+        const now = Date.now();
+        const person = PEOPLE.find((p) => p.id === personId);
+        const alreadyMatched = state.matches.some((m) => m.personId === personId);
+        const prevMsgs = state.messagesByPerson[personId] ?? [];
+        const msg: ChatMsg = {
+          id: genId("msg"),
+          text: opener,
+          mine: true,
+          read: state.plan === "Premium",
+          createdAt: now,
+        };
+        const nextMatches = alreadyMatched
+          ? state.matches
+          : [
+              {
+                personId,
+                matchedAt: now,
+                expiresAt: now + DAY,
+                unread: 0,
+                mode: "normal" as DiscoverMode,
+              },
+              ...state.matches,
+            ];
+        const nextGreeted = state.agentGreetedIds.includes(personId)
+          ? state.agentGreetedIds
+          : [...state.agentGreetedIds, personId];
+
+        set({
+          matches: nextMatches,
+          messagesByPerson: {
+            ...state.messagesByPerson,
+            [personId]: [...prevMsgs, msg],
+          },
+          agentGreetedIds: nextGreeted,
+          notifications: [
+            {
+              id: genId("notif"),
+              type: "message" as NotificationType,
+              text: `🤖 DELULU 已替你向 ${person?.name ?? "新朋友"} 打招呼`,
+              createdAt: now,
+              read: false,
+              targetPath: `/chat/${personId}`,
+            },
+            ...state.notifications,
+          ].slice(0, 30),
+        });
+      },
+
+      acceptAdmirer: (personId) => {
+        const res = get().recordSwipe(personId, "like", { forceMatch: true });
+        set((s) => ({
+          admirerIds: s.admirerIds.filter((id) => id !== personId),
+        }));
+        return res;
+      },
+
+      dismissAdmirer: (personId) =>
+        set((s) => ({
+          admirerIds: s.admirerIds.filter((id) => id !== personId),
+          swiped: { ...s.swiped, [personId]: "pass" },
+        })),
+
+      addPost: ({ text, activityTag, imageUrl }) => {
+        const state = get();
+        const now = Date.now();
+        const newPost: FeedPost = {
+          id: genId("post"),
+          author: state.nickname || "我",
+          avatar: "💜",
+          createdAt: now,
+          text,
+          likes: 0,
+          liked: false,
+          activityTag,
+          imageUrl,
+          commentsList: [],
+        };
+        set({ posts: [newPost, ...state.posts] });
+      },
+
+      toggleLikePost: (postId) =>
+        set((s) => ({
+          posts: s.posts.map((p) =>
+            p.id === postId
+              ? { ...p, liked: !p.liked, likes: p.liked ? Math.max(0, p.likes - 1) : p.likes + 1 }
+              : p,
+          ),
+        })),
+
+      addCommentToPost: (postId, text) => {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        const state = get();
+        const comment: PostComment = {
+          id: genId("cmt"),
+          author: state.nickname || "我",
+          avatar: "💜",
+          text: trimmed,
+          createdAt: Date.now(),
+        };
+        set({
+          posts: state.posts.map((p) =>
+            p.id === postId
+              ? { ...p, commentsList: [...p.commentsList, comment] }
+              : p,
+          ),
+        });
+      },
+
+      recordSwipe: (personId, kind, opts) => {
+        const now = Date.now();
+        const state = get();
+        const person = PEOPLE.find((p) => p.id === personId);
+        const today = todayDateKey();
+        const nextDaily = {
+          date: today,
+          count: state.dailySwipes.date === today ? state.dailySwipes.count + 1 : 1,
+        };
+        const nextWeights = person
+          ? updatePreferencesFromSwipe(state.preferenceWeights, person, kind)
+          : state.preferenceWeights;
+        const nextSwiped = { ...state.swiped, [personId]: kind };
+
+        if (kind === "pass") {
+          set({
+            swiped: nextSwiped,
+            preferenceWeights: nextWeights,
+            dailySwipes: nextDaily,
+          });
+          return { matched: false };
+        }
+
+        const shouldMatch =
+          opts?.forceMatch ?? (kind === "super" ? true : Math.random() < 0.65);
+        const existing = state.matches.find((m) => m.personId === personId);
+
+        if (!shouldMatch || existing) {
+          set({
+            swiped: nextSwiped,
+            preferenceWeights: nextWeights,
+            dailySwipes: nextDaily,
+          });
+          return { matched: !!existing && shouldMatch, match: existing };
+        }
+
+        const newMatch: MatchRecord = {
+          personId,
+          matchedAt: now,
+          expiresAt: now + DAY,
+          unread: 1,
+          isBlind: !!opts?.isBlind,
+          blindMessagesCount: 0,
+          mode: opts?.mode ?? "normal",
+        };
+        const existingMsgs = state.messagesByPerson[personId];
+        const nextMsgs = existingMsgs?.length
+          ? existingMsgs
+          : [
+              {
+                id: genId("msg"),
+                text: buildSeededGreeting(personId),
+                mine: false,
+                createdAt: now,
+              },
+            ];
+        const newNotification: NotificationItem = {
+          id: genId("notif"),
+          type: "match",
+          text: `你和${person?.name ?? "新朋友"}配對成功！`,
+          createdAt: now,
+          read: false,
+          targetPath: `/chat/${personId}`,
+        };
+
+        set({
+          swiped: nextSwiped,
+          preferenceWeights: nextWeights,
+          dailySwipes: nextDaily,
+          admirerIds: state.admirerIds.filter((id) => id !== personId),
+          matches: [newMatch, ...state.matches],
+          messagesByPerson: { ...state.messagesByPerson, [personId]: nextMsgs },
+          notifications: [newNotification, ...state.notifications].slice(0, 30),
+        });
+        return { matched: true, match: newMatch };
+      },
+
+      undoSwipe: (personId) =>
+        set((s) => {
+          const next = { ...s.swiped };
+          delete next[personId];
+          return { swiped: next };
+        }),
+
+      resetSwipes: () => set({ swiped: {} }),
+
+      unmatch: (personId) =>
+        set((s) => ({
+          matches: s.matches.filter((m) => m.personId !== personId),
+        })),
+
+      extendMatch: (personId) => {
+        const match = get().matches.find((m) => m.personId === personId);
+        if (!match || match.extended) return false;
+        set((s) => ({
+          matches: s.matches.map((m) =>
+            m.personId === personId
+              ? { ...m, expiresAt: m.expiresAt + DAY, extended: true }
+              : m,
+          ),
+        }));
+        return true;
+      },
+
+      addMessage: (personId, msg) => {
+        const now = Date.now();
+        const state = get();
+        const created: ChatMsg = {
+          id: genId("msg"),
+          text: msg.text,
+          mine: msg.mine,
+          loved: msg.loved,
+          audioDataUrl: msg.audioDataUrl,
+          audioSec: msg.audioSec,
+          postQuote: msg.postQuote,
+          read: msg.read ?? (msg.mine ? state.plan === "Premium" : true),
+          createdAt: now,
+        };
+        set((s) => {
+          const prevMsgs = s.messagesByPerson[personId] ?? [];
+          const hasMatch = s.matches.some((m) => m.personId === personId);
+          const nextMatches = hasMatch
+            ? s.matches.map((m) => {
+                if (m.personId !== personId) return m;
+                return {
+                  ...m,
+                  unread: msg.mine || msg.markRead ? 0 : m.unread + 1,
+                  blindMessagesCount:
+                    msg.mine && m.isBlind
+                      ? (m.blindMessagesCount ?? 0) + 1
+                      : m.blindMessagesCount,
+                };
+              })
+            : [
+                {
+                  personId,
+                  matchedAt: now,
+                  expiresAt: now + DAY,
+                  unread: msg.mine || msg.markRead ? 0 : 1,
+                  mode: "normal" as DiscoverMode,
+                },
+                ...s.matches,
+              ];
+
+          return {
+            matches: nextMatches,
+            messagesByPerson: {
+              ...s.messagesByPerson,
+              [personId]: [...prevMsgs, created],
+            },
+          };
+        });
+        return created;
+      },
+
+      toggleLoveMessage: (personId, msgId) =>
+        set((s) => ({
+          messagesByPerson: {
+            ...s.messagesByPerson,
+            [personId]: (s.messagesByPerson[personId] ?? []).map((m) =>
+              m.id === msgId ? { ...m, loved: !m.loved } : m,
+            ),
+          },
+        })),
+
+      markChatRead: (personId) =>
+        set((s) => ({
+          matches: s.matches.map((m) =>
+            m.personId === personId && m.unread !== 0 ? { ...m, unread: 0 } : m,
+          ),
+        })),
+
+      pushNotification: (n) =>
+        set((s) => ({
+          notifications: [
+            {
+              id: genId("notif"),
+              createdAt: Date.now(),
+              read: n.read ?? false,
+              type: n.type,
+              text: n.text,
+              targetPath: n.targetPath,
+            },
+            ...s.notifications,
+          ].slice(0, 30),
+        })),
+
+      markNotificationRead: (id) =>
+        set((s) => ({
+          notifications: s.notifications.map((n) =>
+            n.id === id ? { ...n, read: true } : n,
+          ),
+        })),
+
+      markAllNotificationsRead: () =>
+        set((s) => ({
+          notifications: s.notifications.map((n) => ({ ...n, read: true })),
+        })),
+
+      activateBoost: () => {
+        const now = Date.now();
+        set((s) => ({
+          boostUntil: now + 30 * 60 * 1000,
+          notifications: [
+            {
+              id: genId("notif"),
+              type: "boost" as NotificationType,
+              text: "⚡ Boost 已啟動！接下來 30 分鐘你的曝光度提升 3 倍",
+              createdAt: now,
+              read: false,
+              targetPath: "/discover",
+            },
+            ...s.notifications,
+          ].slice(0, 30),
+        }));
+      },
+
+      setQuizResult: (quizAnswers, quizPersona) =>
+        set({ quizAnswers, quizPersona }),
+
+      clearQuiz: () => set({ quizAnswers: [], quizPersona: null }),
+
+      resetDemoData: () => set(createInitialDemoData()),
+
+      reset: () => set(createInitialState()),
     }),
     {
       name: "purcc-app",
+      version: 3,
       storage: createJSONStorage(() => localStorage),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<State>) ?? {};
+        return {
+          ...currentState,
+          ...persisted,
+          privacy: {
+            ...DEFAULT_PRIVACY,
+            ...(persisted.privacy ?? {}),
+          },
+          soulProfile: {
+            ...DEFAULT_SOUL_PROFILE,
+            ...(persisted.soulProfile ?? {}),
+          },
+          preferenceWeights: {
+            ...DEFAULT_PREFERENCE_WEIGHTS,
+            ...(persisted.preferenceWeights ?? {}),
+          },
+          blocked: Array.isArray(persisted.blocked) ? persisted.blocked : currentState.blocked,
+          tags: Array.isArray(persisted.tags) ? persisted.tags : currentState.tags,
+          photoUrls: Array.isArray(persisted.photoUrls) ? persisted.photoUrls : currentState.photoUrls,
+          swiped: persisted.swiped ?? currentState.swiped,
+          matches: Array.isArray(persisted.matches) ? persisted.matches : currentState.matches,
+          messagesByPerson:
+            persisted.messagesByPerson && typeof persisted.messagesByPerson === "object"
+              ? persisted.messagesByPerson
+              : currentState.messagesByPerson,
+          notifications: Array.isArray(persisted.notifications)
+            ? persisted.notifications
+            : currentState.notifications,
+          quizAnswers: Array.isArray(persisted.quizAnswers)
+            ? persisted.quizAnswers
+            : currentState.quizAnswers,
+          agentGreetedIds: Array.isArray(persisted.agentGreetedIds)
+            ? persisted.agentGreetedIds
+            : currentState.agentGreetedIds,
+          admirerIds: Array.isArray(persisted.admirerIds)
+            ? persisted.admirerIds
+            : currentState.admirerIds,
+          posts: Array.isArray(persisted.posts) ? persisted.posts : currentState.posts,
+          dailySwipes: persisted.dailySwipes ?? currentState.dailySwipes,
+          bio: typeof persisted.bio === "string" ? persisted.bio : currentState.bio,
+          plan: persisted.plan ?? currentState.plan,
+        };
+      },
     },
   ),
 );

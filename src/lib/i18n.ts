@@ -15,10 +15,17 @@ export function useT() {
 
 /** English for Chinese sample content and shared UI text. Unknown strings are returned as-is. */
 export const EN: Record<string, string> = {
-  // tags
+  // tags & activity tags
   咖啡控: "Coffee lover", 旅行: "Travel", 電影: "Movies", 攝影: "Photography", 健身: "Fitness", 閱讀: "Reading",
   音樂: "Music", 美食: "Foodie", 登山: "Hiking", 桌遊: "Board games", 插畫: "Illustration", 寵物: "Pets",
   瑜珈: "Yoga", 酒吧: "Bars", 看展: "Exhibitions", 自駕: "Road trips",
+  喝咖啡: "Coffee", "連線寫 code": "Co-coding", 爬山: "Hiking",
+  // soul profile defaults
+  "溫柔內斂、慢熱": "Gentle, thoughtful & slow to warm up",
+  "輕鬆無壓、可獨處": "Relaxed, low-pressure & comfortable in silence",
+  "電影、攝影、旅行": "Movies, Photography, Travel",
+  "夜貓、慢步調": "Night owl, slow-paced",
+  "誠實、有共鳴": "Honest, deeply resonant",
   // cities
   台北: "Taipei", 東京: "Tokyo", 首爾: "Seoul", 紐約: "New York", 倫敦: "London", 巴黎: "Paris", 曼谷: "Bangkok", 新加坡: "Singapore", 柏林: "Berlin",
   // names
@@ -40,6 +47,8 @@ export const EN: Record<string, string> = {
   // notifications
   "你和小雨配對成功！": "You matched with Rain!", "Aiden 傳了訊息給你": "Aiden sent you a message",
   "檸檬給了你 Super Like ⭐": "Lemon gave you a Super Like ⭐", "今日話題：你最理想的週末？": "Today's topic: your ideal weekend?",
+  "⚡ Boost 已啟動！接下來 30 分鐘你的曝光度提升 3 倍": "⚡ Boost activated! 3x visibility for the next 30 minutes",
+  "🛡️ 你已通過真人手勢驗證，信任分數 +7！": "🛡️ Selfie gesture verified! Trust score +7",
   // times
   剛剛: "Just now", "10 分鐘前": "10 min ago", "1 小時前": "1 hr ago", "3 小時前": "3 hr ago", "5 分鐘前": "5 min ago",
   今天: "Today", 昨天: "Yesterday", 週一: "Mon",
@@ -47,6 +56,8 @@ export const EN: Record<string, string> = {
   "哈囉～你也喜歡爬山！": "Hey~ you like hiking too!", "你今天有空嗎？": "Are you free today?",
   "看到你的照片，超有質感": "Your photos have such great vibes", "明天一起去咖啡廳？": "Café together tomorrow?",
   "晚安 🌙": "Good night 🌙", "謝謝你的 Super Like！": "Thanks for the Super Like!",
+  "Hi！你也喜歡在咖啡廳工作嗎 ☕️": "Hi! Do you like working from cafés too? ☕️",
+  "看到你的介紹好有趣！": "Your intro looks so fun!",
   // chat
   "嗨！很高興認識你 👋": "Hi! Nice to meet you 👋", "你好～看到你也喜歡攝影!": "Hey~ I see you're into photography too!",
   "哈哈，我也是！": "Haha, me too!", "週末有空一起拍照嗎？": "Free to take photos together this weekend?", "你都用什麼相機？": "What camera do you use?",
@@ -60,7 +71,7 @@ export const EN: Record<string, string> = {
   "你週末最想做的事？": "What do you most want to do on weekends?", 睡到自然醒: "Sleep in", 出門探險: "Go exploring", 在家看劇: "Watch shows at home", 找朋友吃飯: "Eat with friends",
   "理想的約會場景？": "Ideal date setting?", 咖啡廳聊天: "Chatting in a café", 看一場電影: "Catching a movie", 市集散步: "Strolling a market", 開車兜風: "A scenic drive",
   "你是？": "You are…", 夜貓子: "Night owl", 晨型人: "Early bird", 看心情: "Depends on my mood", 永遠很累: "Always tired",
-  為你找到5位有共鳴的朋友: "Found 5 friends who resonate with you", 已加入今日推薦: "Added to today's picks",
+  "為你找到5位有共鳴的朋友": "Found 5 friends who resonate with you", "為你找到最有共鳴的朋友": "Your top resonated friends", 已加入今日推薦: "Added to today's picks",
   "配對成功！": "It's a match!", 互相喜歡了: "liked each other", 你和: "You and",
   直接開聊: "Start chatting", 稍後再說: "Maybe later",
   // matches / feed / notifications / profile

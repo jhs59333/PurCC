@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "@/lib/store";
+import { getProvider, hasWallet } from "@/lib/contract";
 import { PhoneShell } from "@/components/PhoneShell";
 import { AlertTriangle, Download, Loader2, Mail, RefreshCw, Sparkles, Wallet, X } from "lucide-react";
 
 type Step = 0 | 1 | 2 | 3;
 type WalletKind = "meta" | "trust";
-
 type FailKind = "not_installed" | "wrong_network" | "user_rejected" | "sign_failed" | "timeout";
 
 interface FailInfo {
@@ -15,7 +15,6 @@ interface FailInfo {
   message: string;
   primaryLabel: string;
   primaryAction: "retry" | "install" | "switch";
-  helpUrl?: string;
 }
 
 const FAIL_TEMPLATES: Record<FailKind, Omit<FailInfo, "kind">> = {
@@ -51,22 +50,15 @@ const FAIL_TEMPLATES: Record<FailKind, Omit<FailInfo, "kind">> = {
   },
 };
 
-// Simulate weighted random failures so each error path is reachable in the demo.
-// 失敗率刻意壓低（總計 ~6%），避免面試 demo 一直被卡。
-function pickFailure(): FailKind | null {
-  const r = Math.random();
-  if (r < 0.015) return "not_installed";
-  if (r < 0.030) return "wrong_network";
-  if (r < 0.045) return "user_rejected";
-  if (r < 0.055) return "sign_failed";
-  if (r < 0.060) return "timeout";
-  return null;
-}
-
 const INSTALL_URL: Record<WalletKind, string> = {
   meta: "https://metamask.io/download/",
   trust: "https://trustwallet.com/download",
 };
+
+function shortenAddress(addr: string): string {
+  if (addr.length <= 12) return addr;
+  return `${addr.slice(0, 6)}···${addr.slice(-4)}`;
+}
 
 export default function WalletLogin() {
   const nav = useNavigate();
@@ -75,6 +67,8 @@ export default function WalletLogin() {
   const [step, setStep] = useState<Step>(0);
   const [chosen, setChosen] = useState<WalletKind | null>(null);
   const [fail, setFail] = useState<FailInfo | null>(null);
+
+  const walletAvailable = hasWallet();
 
   const reset = () => {
     setStep(0);
@@ -91,33 +85,49 @@ export default function WalletLogin() {
     setFail(null);
     setStep(1);
 
-    // Step 1 — connect wallet (could fail with not_installed / user_rejected / timeout)
-    await new Promise((r) => setTimeout(r, 1100));
-    const earlyFail = pickFailure();
-    if (earlyFail === "not_installed" || earlyFail === "timeout") {
-      triggerFail(earlyFail);
-      return;
+    const label = kind === "meta" ? "MetaMask" : "Trust Wallet";
+
+    // Attempt real EIP-1193 connection when a browser wallet is injected
+    if (walletAvailable) {
+      try {
+        const provider = await getProvider();
+        const accounts = (await provider.send("eth_requestAccounts", [])) as string[];
+        const rawAddr = accounts?.[0] || "0x1a2b00000000000000000000000000000000c3d4";
+
+        setStep(2);
+        const signer = await provider.getSigner();
+        await signer.signMessage(`Sign in to PurCC 💜\nAddress: ${rawAddr}`);
+
+        setStep(3);
+        await new Promise((r) => setTimeout(r, 450));
+        setWallet({ name: label, address: shortenAddress(rawAddr) });
+        setStage("onboarding");
+        nav("/onboarding");
+        return;
+      } catch (err: unknown) {
+        const e = err as { code?: number | string };
+        if (e?.code === 4001 || e?.code === "ACTION_REJECTED") {
+          triggerFail("user_rejected");
+          return;
+        }
+        triggerFail("sign_failed");
+        return;
+      }
     }
 
+    // Seamless 3-step demo flow when no browser wallet extension is installed
+    await new Promise((r) => setTimeout(r, 700));
     setStep(2);
-    // Step 2 — sign (could fail with wrong_network / user_rejected / sign_failed)
-    await new Promise((r) => setTimeout(r, 1100));
-    const lateFail = earlyFail ?? pickFailure();
-    if (lateFail && lateFail !== "not_installed" && lateFail !== "timeout") {
-      triggerFail(lateFail);
-      return;
-    }
-
+    await new Promise((r) => setTimeout(r, 700));
     setStep(3);
-    await new Promise((r) => setTimeout(r, 900));
-    setWallet({ name: kind === "meta" ? "MetaMask" : "Trust Wallet", address: "0x1a2b···c3d4" });
+    await new Promise((r) => setTimeout(r, 550));
+    setWallet({ name: `${label} (Demo)`, address: "0x1a2b···c3d4" });
     setStage("onboarding");
     nav("/onboarding");
   };
 
   const handleFailPrimary = () => {
     if (!fail || !chosen) {
-      // Default: just dismiss
       setFail(null);
       return;
     }
@@ -125,7 +135,6 @@ export default function WalletLogin() {
       window.open(INSTALL_URL[chosen], "_blank", "noopener,noreferrer");
       return;
     }
-    // retry / switch — kick off connect again with same wallet
     setFail(null);
     connect(chosen);
   };
@@ -144,6 +153,11 @@ export default function WalletLogin() {
           </div>
           <h1 className="mt-5 text-4xl font-black text-gradient">PurCC</h1>
           <p className="mt-2 text-sm text-muted-foreground">溫暖的地方，等你來分享</p>
+          {!walletAvailable && (
+            <span className="inline-block mt-2 text-[10px] px-2.5 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
+              Demo 模擬錢包模式就緒
+            </span>
+          )}
         </div>
 
         {step === 0 && (
@@ -227,11 +241,15 @@ export default function WalletLogin() {
               const active = step === s.n;
               return (
                 <div key={s.n} className="flex items-center gap-4">
-                  <div className={`h-10 w-10 rounded-full grid place-items-center font-bold transition-all ${
-                    done ? "bg-success text-white scale-100" :
-                    active ? "bg-gradient-primary text-white animate-glow scale-110" :
-                    "bg-muted text-muted-foreground"
-                  }`}>
+                  <div
+                    className={`h-10 w-10 rounded-full grid place-items-center font-bold transition-all ${
+                      done
+                        ? "bg-success text-white scale-100"
+                        : active
+                          ? "bg-gradient-primary text-white animate-glow scale-110"
+                          : "bg-muted text-muted-foreground"
+                    }`}
+                  >
                     {active ? <Loader2 className="h-5 w-5 animate-spin" /> : done ? "✓" : s.n}
                   </div>
                   <div className="flex-1">

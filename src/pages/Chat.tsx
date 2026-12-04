@@ -1,98 +1,500 @@
-import { useTx } from "@/lib/i18n";
-import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useLang, useT, useTx } from "@/lib/i18n";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
-import { PEOPLE } from "@/lib/mock";
+import { PEOPLE, type Person } from "@/lib/mock";
+import { useApp, type ChatMsg, type PostQuote } from "@/lib/store";
+import {
+  generateChatSuggestions,
+  generatePersonaReply,
+  type AISuggestion,
+} from "@/lib/aiEngine";
 import { WarmthRing } from "@/components/WarmthRing";
-import { ArrowLeft, Mic, MoreVertical, Send, Smile, Sparkles, X } from "lucide-react";
+import { toast } from "sonner";
+import {
+  ArrowLeft,
+  BadgeCheck,
+  Clock,
+  EyeOff,
+  Loader2,
+  Mic,
+  MoreVertical,
+  Pause,
+  Play,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Smile,
+  Sparkles,
+  User,
+  UserX,
+  X,
+} from "lucide-react";
 
-type Msg = { id: string; text: string; mine: boolean; loved?: boolean };
+const QUICK_EMOJIS = ["💜", "😊", "😂", "🥹", "🔥", "✨", "☕️", "📷", "🌙", "🎉"];
+const BLUR_STEPS = ["blur-xl", "blur-lg", "blur-md", "blur-sm", "blur-[2px]", "blur-0"];
 
 export default function Chat() {
   const tx = useTx();
+  const t = useT();
+  const lang = useLang((s) => s.lang);
+  const nav = useNavigate();
+  const location = useLocation();
   const { id } = useParams();
   const person = PEOPLE.find((p) => p.id === id) ?? PEOPLE[0];
 
-  const [msgs, setMsgs] = useState<Msg[]>([
-    { id: "m1", text: `嗨！很高興認識你 👋`, mine: false },
-    { id: "m2", text: "你好～看到你也喜歡攝影!", mine: true },
-  ]);
+  const {
+    messagesByPerson,
+    matches,
+    tags: myTags,
+    privacy,
+    plan,
+    addMessage,
+    toggleLoveMessage,
+    markChatRead,
+    extendMatch,
+    unmatch,
+    toggleBlock,
+  } = useApp();
+
+  const msgs = messagesByPerson[person.id] ?? [];
+  const match = matches.find((m) => m.personId === person.id);
+
   const [text, setText] = useState("");
+  const [activeQuote, setActiveQuote] = useState<PostQuote | null>(null);
   const [typing, setTyping] = useState(false);
   const [showAi, setShowAi] = useState(true);
+  const [aiItems, setAiItems] = useState<AISuggestion[]>([]);
+  const [aiSource, setAiSource] = useState<"edge" | "local">("local");
+  const [aiLoading, setAiLoading] = useState(false);
+
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
   const [voice, setVoice] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [revealModal, setRevealModal] = useState(false);
   const [floats, setFloats] = useState<{ id: number; x: number; y: number }[]>([]);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const aiSugs = ["哈哈，我也是！", "週末有空一起拍照嗎？", "你都用什麼相機？"];
 
-  useEffect(() => { scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" }); }, [msgs, typing]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const replyTimerRef = useRef<number | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const playTimerRef = useRef<number | null>(null);
+  const recSecRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+      if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
+      audioElRef.current?.pause();
+      mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
+
+  // Prefill draft or post quote if navigated from Community or Agent Simulation
+  useEffect(() => {
+    const state = location.state as { draft?: string; postQuote?: PostQuote } | null;
+    if (state?.draft) setText(state.draft);
+    if (state?.postQuote) setActiveQuote(state.postQuote);
+  }, [location.state, person.id]);
+
+  useEffect(() => {
+    markChatRead(person.id);
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    setTyping(false);
+  }, [person.id, markChatRead]);
+
+  const loadSuggestions = useCallback(async () => {
+    setAiLoading(true);
+    const currentMsgs = useApp.getState().messagesByPerson[person.id] ?? [];
+    const res = await generateChatSuggestions({
+      person,
+      myTags,
+      messages: currentMsgs,
+      lang,
+    });
+    if (!mountedRef.current) return;
+    setAiItems(res.items);
+    setAiSource(res.source);
+    setAiLoading(false);
+  }, [person, myTags, lang]);
+
+  useEffect(() => {
+    loadSuggestions();
+  }, [loadSuggestions, msgs.length]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" });
+  }, [msgs.length, typing]);
+
+  useEffect(() => {
+    recSecRef.current = recSec;
+  }, [recSec]);
+
   useEffect(() => {
     if (!recording) return;
-    const t = setInterval(() => setRecSec((s) => s + 1), 1000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setRecSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
   }, [recording]);
 
-  const send = (t: string) => {
-    if (!t.trim()) return;
-    setMsgs((m) => [...m, { id: Math.random().toString(), text: t, mine: true }]);
+  const { remainHours, progressPct, isUrgent } = useMemo(() => {
+    if (!match) return { remainHours: 24, progressPct: 100, isUrgent: false };
+    const totalMs = (match.extended ? 48 : 24) * 3600 * 1000;
+    const leftMs = Math.max(0, match.expiresAt - Date.now());
+    const hrs = Math.max(0, Math.ceil(leftMs / 3600000));
+    const pct = Math.max(4, Math.min(100, Math.round((leftMs / totalMs) * 100)));
+    return { remainHours: hrs, progressPct: pct, isUrgent: hrs < 3 };
+  }, [match]);
+
+  const blindCount = match?.blindMessagesCount ?? 0;
+  const blindLocked = !!match?.isBlind && blindCount < 5;
+  const blurClass = BLUR_STEPS[Math.min(5, blindCount)];
+
+  const send = (
+    content: string,
+    extra?: { audioDataUrl?: string; audioSec?: number },
+  ) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const prevBlindCount = match?.isBlind ? (match.blindMessagesCount ?? 0) : 0;
+    const quoteToSend = activeQuote ?? undefined;
+
+    addMessage(person.id, {
+      text: trimmed,
+      mine: true,
+      audioDataUrl: extra?.audioDataUrl,
+      audioSec: extra?.audioSec,
+      postQuote: quoteToSend,
+    });
+
+    if (match?.isBlind && prevBlindCount === 4) {
+      window.setTimeout(() => {
+        if (mountedRef.current) setRevealModal(true);
+      }, 350);
+    }
+
     setText("");
+    setActiveQuote(null);
+    setShowEmoji(false);
     setTyping(true);
-    setTimeout(() => {
+
+    if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+    const currentHistory = [...(useApp.getState().messagesByPerson[person.id] ?? [])];
+    const targetPersonId = person.id;
+
+    replyTimerRef.current = window.setTimeout(async () => {
+      const res = await generatePersonaReply({
+        person,
+        userText: trimmed,
+        messages: currentHistory,
+        myTags,
+        lang,
+      });
+      if (!mountedRef.current) return;
       setTyping(false);
-      const reply = ["真的嗎！", "我也這樣覺得 😊", "好哦！週末約？", "嘿嘿，被你發現了"][Math.floor(Math.random() * 4)];
-      setMsgs((m) => [...m, { id: Math.random().toString(), text: reply, mine: false }]);
-    }, 1500);
+      addMessage(targetPersonId, { text: res.reply, mine: false, markRead: true });
+    }, 1050);
   };
 
-  const doubleTap = (e: React.MouseEvent, m: Msg) => {
+  const doubleTap = (e: React.MouseEvent, m: ChatMsg) => {
     if (e.detail !== 2) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const id = Date.now();
-    setFloats((f) => [...f, { id, x: e.clientX - r.left, y: e.clientY - r.top }]);
-    setMsgs((arr) => arr.map((x) => x.id === m.id ? { ...x, loved: true } : x));
-    setTimeout(() => setFloats((f) => f.filter((x) => x.id !== id)), 900);
+    const fid = Date.now();
+    setFloats((f) => [...f, { id: fid, x: e.clientX - r.left, y: e.clientY - r.top }]);
+    toggleLoveMessage(person.id, m.id);
+    setTimeout(() => setFloats((f) => f.filter((x) => x.id !== fid)), 900);
+  };
+
+  const startRec = async () => {
+    if (recording) return;
+    setRecSec(0);
+    recSecRef.current = 0;
+    setRecording(true);
+    audioChunksRef.current = [];
+    try {
+      if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined") {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const recorder = new MediaRecorder(stream);
+        mediaRecorderRef.current = recorder;
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+        recorder.start();
+      }
+    } catch {
+      // Graceful demo fallback when mic isn't available or denied
+    }
   };
 
   const stopRec = () => {
-    if (recSec > 0) send(`🎤 ${tx("語音")} ${recSec}s`);
-    setRecording(false); setRecSec(0);
+    const duration = Math.max(1, recSecRef.current);
+    setRecording(false);
+    setRecSec(0);
+
+    const recorder = mediaRecorderRef.current;
+    const stream = mediaStreamRef.current;
+    mediaRecorderRef.current = null;
+    mediaStreamRef.current = null;
+
+    if (recorder && recorder.state !== "inactive") {
+      recorder.onstop = () => {
+        stream?.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size > 0 && blob.size <= 300 * 1024) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const url = typeof reader.result === "string" ? reader.result : undefined;
+            send(`🎤 ${tx("語音")} ${duration}s`, { audioDataUrl: url, audioSec: duration });
+          };
+          reader.onerror = () => send(`🎤 ${tx("語音")} ${duration}s`, { audioSec: duration });
+          reader.readAsDataURL(blob);
+        } else {
+          send(`🎤 ${tx("語音")} ${duration}s`, { audioSec: duration });
+        }
+      };
+      recorder.stop();
+      return;
+    }
+
+    stream?.getTracks().forEach((tr) => tr.stop());
+    send(`🎤 ${tx("語音")} ${duration}s`, { audioSec: duration });
+  };
+
+  const toggleVoicePlay = (m: ChatMsg) => {
+    if (playingId === m.id) {
+      audioElRef.current?.pause();
+      if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
+      setPlayingId(null);
+      return;
+    }
+
+    audioElRef.current?.pause();
+    if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
+    setPlayingId(m.id);
+
+    if (m.audioDataUrl) {
+      const audio = new Audio(m.audioDataUrl);
+      audioElRef.current = audio;
+      audio.onended = () => setPlayingId(null);
+      audio.onerror = () => setPlayingId(null);
+      audio.play().catch(() => {
+        playTimerRef.current = window.setTimeout(
+          () => setPlayingId(null),
+          (m.audioSec ?? 2) * 1000,
+        );
+      });
+    } else {
+      playTimerRef.current = window.setTimeout(
+        () => setPlayingId(null),
+        Math.min(6000, Math.max(1500, (m.audioSec ?? 2) * 1000)),
+      );
+    }
+  };
+
+  const handleExtend = () => {
+    setShowMenu(false);
+    const ok = extendMatch(person.id);
+    if (ok) {
+      toast.success(t("已為你們延長 24 小時配對時間 ✨", "Extended match by 24 hours ✨"));
+    } else {
+      toast(t("這段配對已經延長過一次囉", "This match was already extended"));
+    }
+  };
+
+  const handleUnmatch = () => {
+    setShowMenu(false);
+    unmatch(person.id);
+    toast(t(`已解除與 ${person.name} 的配對`, `Unmatched with ${tx(person.name)}`));
+    nav("/matches");
+  };
+
+  const handleBlock = () => {
+    setShowMenu(false);
+    toggleBlock(person.id);
+    toast(t(`已封鎖並舉報 ${person.name}`, `Blocked and reported ${tx(person.name)}`));
+    nav("/matches");
   };
 
   return (
     <PhoneShell>
-      <div className="h-full flex flex-col">
-        <header className="h-16 px-3 flex items-center gap-3 border-b border-border/50 glass-strong shrink-0">
-          <Link to="/matches" className="press p-2 rounded-full hover:bg-primary/10"><ArrowLeft className="h-5 w-5" /></Link>
-          <Link to={`/people/${person.id}`} className={`relative h-10 w-10 rounded-full overflow-hidden bg-gradient-to-br ${person.color} press`}>
-            <img src={person.photo} alt={person.name} loading="lazy" className="absolute inset-0 w-full h-full object-cover" />
-            <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-success border-2 border-background animate-pulse-dot" />
+      <div className="relative h-full flex flex-col">
+        <header className="h-16 px-3 flex items-center gap-3 border-b border-border/50 glass-strong shrink-0 z-20">
+          <Link to="/matches" className="press p-2 rounded-full hover:bg-primary/10">
+            <ArrowLeft className="h-5 w-5" />
+          </Link>
+          <Link
+            to={`/people/${person.id}`}
+            className={`relative h-10 w-10 rounded-full overflow-hidden bg-gradient-to-br ${person.color} press`}
+          >
+            <img
+              src={person.photo}
+              alt={person.name}
+              loading="lazy"
+              className={`absolute inset-0 w-full h-full object-cover transition-all duration-500 ${
+                match?.isBlind ? `${blurClass} ${blindLocked ? "scale-110" : ""}` : ""
+              }`}
+            />
+            {privacy.showOnline && (
+              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-success border-2 border-background animate-pulse-dot" />
+            )}
           </Link>
           <div className="flex-1 min-w-0">
-            <p className="font-medium text-sm truncate">{tx(person.name)}</p>
-            <p className="text-[11px] text-muted-foreground">{tx("線上 · 24h 倒數中")}</p>
+            <p className="font-medium text-sm truncate flex items-center gap-1">
+              <span>{blindLocked ? tx("神秘人") : tx(person.name)}</span>
+              {!blindLocked && person.verified && (
+                <BadgeCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              )}
+            </p>
+            <p className={`text-[11px] ${isUrgent ? "text-rose" : "text-muted-foreground"}`}>
+              {privacy.showOnline ? t("線上", "Online") : t("配對中", "Matched")} ·{" "}
+              {t(`剩餘 ${remainHours}h 倒數`, `${remainHours}h left`)}
+            </p>
           </div>
           <WarmthRing value={person.warmth} size={36} stroke={3} />
-          <button className="press p-2 rounded-full hover:bg-primary/10" aria-label={tx("更多")}>
-            <MoreVertical className="h-5 w-5" />
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => setShowMenu((v) => !v)}
+              className="press p-2 rounded-full hover:bg-primary/10"
+              aria-label={tx("更多")}
+            >
+              <MoreVertical className="h-5 w-5" />
+            </button>
+            {showMenu && (
+              <div
+                className="absolute right-0 top-11 w-52 rounded-2xl glass-strong border border-border shadow-card p-1.5 z-40 animate-pop-in"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  onClick={() => {
+                    setShowMenu(false);
+                    nav(`/people/${person.id}`);
+                  }}
+                  className="press w-full px-3 py-2.5 rounded-xl text-left text-xs flex items-center gap-2.5 hover:bg-primary/15"
+                >
+                  <User className="h-4 w-4 text-primary" /> {t("查看個人檔案", "View profile")}
+                </button>
+                <button
+                  onClick={handleExtend}
+                  disabled={!!match?.extended}
+                  className="press w-full px-3 py-2.5 rounded-xl text-left text-xs flex items-center gap-2.5 hover:bg-primary/15 disabled:opacity-45"
+                >
+                  <Clock className="h-4 w-4 text-warning" />{" "}
+                  {match?.extended
+                    ? t("已延長 24h", "Already extended")
+                    : t("延長 24h 配對時間", "Extend 24h countdown")}
+                </button>
+                <button
+                  onClick={handleUnmatch}
+                  className="press w-full px-3 py-2.5 rounded-xl text-left text-xs flex items-center gap-2.5 hover:bg-primary/15"
+                >
+                  <UserX className="h-4 w-4 text-muted-foreground" /> {t("解除配對", "Unmatch")}
+                </button>
+                <button
+                  onClick={handleBlock}
+                  className="press w-full px-3 py-2.5 rounded-xl text-left text-xs flex items-center gap-2.5 text-rose hover:bg-rose/10"
+                >
+                  <ShieldAlert className="h-4 w-4" /> {t("封鎖並舉報", "Block & report")}
+                </button>
+              </div>
+            )}
+          </div>
         </header>
-        <div className="h-1 bg-warning/30 relative shrink-0">
-          <div className="h-full bg-gradient-to-r from-warning to-rose w-1/3" />
+
+        {/* 真實 24h 倒數進度條 */}
+        <div className="h-1 bg-muted/40 relative shrink-0">
+          <div
+            className={`h-full transition-all duration-500 ${
+              isUrgent ? "bg-rose" : "bg-gradient-to-r from-warning to-rose"
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
         </div>
 
+        {/* Blind Date 5 句漸進解鎖條 */}
+        {blindLocked && (
+          <div className="px-3 pt-2 animate-slide-down">
+            <div className="rounded-2xl glass border border-primary/40 px-3.5 py-2.5 flex items-center gap-3">
+              <div className="relative h-10 w-10 rounded-xl overflow-hidden shrink-0 border border-primary/30">
+                <img
+                  src={person.photo}
+                  alt="blind-preview"
+                  className={`w-full h-full object-cover transition-all duration-500 ${blurClass} scale-110`}
+                />
+                <span className="absolute inset-0 grid place-items-center bg-black/20">
+                  <EyeOff className="h-3.5 w-3.5 text-white/90" />
+                </span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="font-medium text-primary-glow">
+                    🎭 {t("盲聊解鎖進度", "Blind unlock")} {blindCount}/5
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t(`再聊 ${5 - blindCount} 句看樣貌`, `${5 - blindCount} left to reveal`)}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-primary transition-all duration-500"
+                    style={{ width: `${Math.min(100, (blindCount / 5) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 情境式 DELULU AI 建議 */}
         {showAi && (
           <div className="px-3 pt-2 animate-slide-down">
             <div className="rounded-2xl glass border border-primary/30 p-3">
               <div className="flex items-center justify-between mb-2">
-                <p className="text-[11px] flex items-center gap-1 text-primary-glow"><Sparkles className="h-3 w-3" /> {tx("DELULU AI 建議")}</p>
-                <button onClick={() => setShowAi(false)} className="press p-0.5 rounded-full"><X className="h-3 w-3 text-muted-foreground" /></button>
+                <p className="text-[11px] flex items-center gap-1.5 text-primary-glow">
+                  <Sparkles className="h-3 w-3" /> {tx("DELULU AI 建議")}
+                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary-glow border border-primary/30">
+                    {aiSource === "edge" ? "Live AI" : t("情境引擎", "Context AI")}
+                  </span>
+                </p>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={loadSuggestions}
+                    disabled={aiLoading}
+                    aria-label={t("重新生成建議", "Regenerate suggestions")}
+                    className="press p-1 rounded-full hover:bg-primary/15"
+                  >
+                    {aiLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3 text-muted-foreground" />
+                    )}
+                  </button>
+                  <button onClick={() => setShowAi(false)} className="press p-1 rounded-full">
+                    <X className="h-3 w-3 text-muted-foreground" />
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {aiSugs.map((s) => (
-                  <button key={s} onClick={() => setText(tx(s))} className="ripple press text-xs px-3 py-1 rounded-full bg-primary/15 border border-primary/30 hover:bg-primary/30">
-                    {tx(s)}
+              <div className="flex flex-col gap-1.5">
+                {aiItems.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setText(s.text)}
+                    className="ripple press text-left text-xs px-3 py-1.5 rounded-xl bg-primary/15 border border-primary/30 hover:bg-primary/25 flex items-start gap-2"
+                  >
+                    <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-md bg-primary/30 text-primary-glow font-medium">
+                      {lang === "en" ? s.labelEn : s.labelZh}
+                    </span>
+                    <span className="leading-snug">{s.text}</span>
                   </button>
                 ))}
               </div>
@@ -100,54 +502,165 @@ export default function Chat() {
           </div>
         )}
 
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-          {msgs.map((m) => (
-            <div key={m.id} className={`flex ${m.mine ? "justify-end" : "justify-start"}`}>
-              <div onClick={(e) => doubleTap(e, m)}
-                className={`relative max-w-[75%] px-4 py-2.5 rounded-2xl text-sm shadow-soft ${
-                  m.mine
-                    ? "bg-gradient-primary text-primary-foreground rounded-br-md animate-bubble-in-me"
-                    : "glass border border-border rounded-bl-md animate-bubble-in"
-                }`}>
-                {tx(m.text)}
-                {m.loved && <span className="absolute -top-2 -right-1 text-sm">💜</span>}
-              </div>
+        <div
+          ref={scrollRef}
+          onClick={() => showMenu && setShowMenu(false)}
+          className="relative flex-1 overflow-y-auto px-4 py-3 space-y-2"
+        >
+          {msgs.length === 0 && (
+            <div className="py-10 text-center text-xs text-muted-foreground">
+              {t("先打聲招呼，開啟你們的第一段對話吧 💜", "Say hello to start your first conversation 💜")}
             </div>
-          ))}
+          )}
+          {msgs.map((m) => {
+            const isVoice = m.audioSec !== undefined || !!m.audioDataUrl;
+            const isPlaying = playingId === m.id;
+            return (
+              <div key={m.id} className={`flex flex-col ${m.mine ? "items-end" : "items-start"}`}>
+                <div
+                  onClick={(e) => doubleTap(e, m)}
+                  className={`relative max-w-[78%] px-4 py-2.5 rounded-2xl text-sm shadow-soft cursor-pointer select-none ${
+                    m.mine
+                      ? "bg-gradient-primary text-primary-foreground rounded-br-md animate-bubble-in-me"
+                      : "glass border border-border rounded-bl-md animate-bubble-in"
+                  }`}
+                >
+                  {m.postQuote && (
+                    <div className="mb-2 rounded-xl bg-black/20 border border-white/15 px-2.5 py-1.5 text-[11px] leading-snug">
+                      <p className="opacity-75 font-medium">
+                        {t("回覆動態", "Replying to post")} · {tx(m.postQuote.author)}
+                      </p>
+                      <p className="line-clamp-2 opacity-90">{tx(m.postQuote.text)}</p>
+                    </div>
+                  )}
+
+                  {isVoice ? (
+                    <div className="flex items-center gap-2.5 min-w-[150px]">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleVoicePlay(m);
+                        }}
+                        className="press h-8 w-8 rounded-full bg-white/20 grid place-items-center shrink-0"
+                      >
+                        {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      </button>
+                      <div className="flex-1 flex items-center gap-0.5 h-5">
+                        {Array.from({ length: 12 }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`flex-1 rounded-full bg-current/80 transition-all ${
+                              isPlaying ? "animate-wave-bar" : ""
+                            }`}
+                            style={{
+                              height: `${35 + ((idx * 17) % 60)}%`,
+                              animationDelay: `${idx * 0.06}s`,
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-[11px] font-mono opacity-90">{m.audioSec ?? 2}s</span>
+                    </div>
+                  ) : (
+                    <span>{tx(m.text)}</span>
+                  )}
+
+                  {m.loved && <span className="absolute -top-2 -right-1 text-sm">💜</span>}
+                </div>
+                {m.mine && (
+                  <span className="text-[10px] text-muted-foreground mt-0.5 px-1">
+                    {plan === "Premium" ? t("已讀 ✓✓", "Read ✓✓") : t("已送出 ✓", "Sent ✓")}
+                  </span>
+                )}
+              </div>
+            );
+          })}
           {typing && (
             <div className="flex justify-start">
               <div className="glass border border-border rounded-2xl rounded-bl-md px-4 py-3 flex gap-1 animate-bubble-in">
                 {[0, 1, 2].map((i) => (
-                  <span key={i} className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-typing" style={{ animationDelay: `${i * 0.15}s` }} />
+                  <span
+                    key={i}
+                    className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-typing"
+                    style={{ animationDelay: `${i * 0.15}s` }}
+                  />
                 ))}
               </div>
             </div>
           )}
           {floats.map((f) => (
-            <span key={f.id} className="absolute pointer-events-none text-2xl animate-like-float" style={{ left: f.x, top: f.y }}>💜</span>
+            <span
+              key={f.id}
+              className="absolute pointer-events-none text-2xl animate-like-float"
+              style={{ left: f.x, top: f.y }}
+            >
+              💜
+            </span>
           ))}
         </div>
+
+        {/* 回覆動態引用條 */}
+        {activeQuote && (
+          <div className="px-3 py-2 border-t border-border/50 glass flex items-center gap-2 text-xs animate-slide-up">
+            <div className="flex-1 min-w-0 border-l-2 border-primary pl-2">
+              <p className="text-[10px] text-primary-glow font-medium">
+                {t("回覆動態", "Replying to post")} · {tx(activeQuote.author)}
+              </p>
+              <p className="truncate text-muted-foreground">{tx(activeQuote.text)}</p>
+            </div>
+            <button onClick={() => setActiveQuote(null)} className="press p-1 rounded-full">
+              <X className="h-3.5 w-3.5 text-muted-foreground" />
+            </button>
+          </div>
+        )}
+
+        {/* 快速表情列 */}
+        {showEmoji && (
+          <div className="px-3 py-2 border-t border-border/50 glass-strong flex items-center justify-between gap-1 animate-slide-up">
+            {QUICK_EMOJIS.map((em) => (
+              <button
+                key={em}
+                onClick={() => setText((cur) => cur + em)}
+                className="press text-lg p-1.5 rounded-xl hover:bg-primary/15"
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="p-3 border-t border-border/50 glass-strong shrink-0">
           {recording ? (
             <div className="flex items-center gap-3 h-12">
-              <button onClick={stopRec} className="ripple press h-10 w-10 rounded-full bg-rose grid place-items-center text-white">●</button>
+              <button onClick={stopRec} className="ripple press h-10 w-10 rounded-full bg-rose grid place-items-center text-white">
+                ●
+              </button>
               <div className="flex-1 flex items-end gap-0.5 h-8">
                 {Array.from({ length: 24 }).map((_, i) => (
-                  <span key={i} className="flex-1 bg-primary rounded-full animate-wave-bar origin-bottom"
-                    style={{ height: `${20 + ((i * 7) % 70)}%`, animationDelay: `${i * 0.04}s` }} />
+                  <span
+                    key={i}
+                    className="flex-1 bg-primary rounded-full animate-wave-bar origin-bottom"
+                    style={{ height: `${20 + ((i * 7) % 70)}%`, animationDelay: `${i * 0.04}s` }}
+                  />
                 ))}
               </div>
-              <span className="text-xs text-rose font-mono">{String(Math.floor(recSec / 60)).padStart(2, "0")}:{String(recSec % 60).padStart(2, "0")}</span>
+              <span className="text-xs text-rose font-mono">
+                {String(Math.floor(recSec / 60)).padStart(2, "0")}:{String(recSec % 60).padStart(2, "0")}
+              </span>
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              <button onClick={() => setVoice(!voice)} className={`press p-2 rounded-full ${voice ? "bg-primary/20 text-primary-glow" : "text-muted-foreground"}`}>
+              <button
+                onClick={() => setVoice(!voice)}
+                className={`press p-2 rounded-full ${voice ? "bg-primary/20 text-primary-glow" : "text-muted-foreground"}`}
+              >
                 <Mic className="h-5 w-5" />
               </button>
               {voice ? (
                 <button
-                  onPointerDown={() => setRecording(true)}
+                  onPointerDown={startRec}
+                  onPointerUp={stopRec}
                   className="flex-1 h-11 rounded-full bg-primary/15 border border-primary/30 text-sm text-primary-glow press"
                 >
                   {tx("按住說話 🎤")}
@@ -161,14 +674,78 @@ export default function Chat() {
                   className="flex-1 h-11 px-4 rounded-full bg-input border border-border text-sm outline-none focus:border-primary"
                 />
               )}
-              <button className="press p-2 rounded-full text-muted-foreground"><Smile className="h-5 w-5" /></button>
-              <button onClick={() => send(text)} className="ripple press h-10 w-10 rounded-full bg-gradient-primary grid place-items-center shadow-glow">
+              <button
+                onClick={() => setShowEmoji((v) => !v)}
+                aria-label={t("選擇表情符號", "Pick emoji")}
+                className={`press p-2 rounded-full ${showEmoji ? "bg-primary/20 text-primary-glow" : "text-muted-foreground"}`}
+              >
+                <Smile className="h-5 w-5" />
+              </button>
+              <button
+                onClick={() => send(text)}
+                className="ripple press h-10 w-10 rounded-full bg-gradient-primary grid place-items-center shadow-glow"
+              >
                 <Send className="h-4 w-4 text-primary-foreground" />
               </button>
             </div>
           )}
         </div>
+
+        {revealModal && (
+          <BlindRevealModal person={person} onClose={() => setRevealModal(false)} />
+        )}
       </div>
     </PhoneShell>
+  );
+}
+
+function BlindRevealModal({ person, onClose }: { person: Person; onClose: () => void }) {
+  const t = useT();
+  const tx = useTx();
+  return (
+    <div
+      className="absolute inset-0 z-50 grid place-items-center bg-black/70 backdrop-blur-sm animate-pop-in"
+      onClick={onClose}
+    >
+      {Array.from({ length: 24 }).map((_, i) => (
+        <span
+          key={i}
+          className="absolute top-0 w-2 h-3 rounded-sm animate-confetti"
+          style={{
+            left: `${(i * 4.1) % 100}%`,
+            "--tx": `${((i % 7) - 3) * 28}px`,
+            background: ["#a78bfa", "#f0abfc", "#fbbf24", "#34d399", "#fb7185"][i % 5],
+            animationDelay: `${(i * 0.05).toFixed(2)}s`,
+          } as CSSProperties}
+        />
+      ))}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-[86%] rounded-3xl glass-strong border border-primary/40 p-5 text-center shadow-card space-y-3"
+      >
+        <p className="text-xs font-bold text-primary-glow uppercase tracking-wider">
+          ✨ {t("盲聊解鎖成功！", "Blind Date Revealed!")}
+        </p>
+        <div className="mx-auto w-28 h-28 rounded-2xl overflow-hidden border-2 border-primary shadow-glow">
+          <img src={person.photo} alt={person.name} className="w-full h-full object-cover" />
+        </div>
+        <div>
+          <h3 className="text-xl font-black flex items-center justify-center gap-1.5">
+            {tx(person.name)} · {person.age}
+            {person.verified && <BadgeCheck className="h-4 w-4 text-sky-400" />}
+          </h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {tx(person.city)} · {person.mbti}
+          </p>
+          <p className="text-xs text-foreground/90 mt-2">{tx(person.bio)}</p>
+        </div>
+        <button
+          onClick={onClose}
+          className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow"
+        >
+          {t("太棒了，繼續聊 💜", "Awesome, keep chatting 💜")}
+        </button>
+      </div>
+    </div>
   );
 }

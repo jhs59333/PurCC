@@ -1,41 +1,221 @@
-import { useTx } from "@/lib/i18n";
-import { useT } from "@/lib/i18n";
-import { useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLang, useT, useTx } from "@/lib/i18n";
+import { computeVibeBreakdown } from "@/lib/matching";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { PEOPLE, CITIES, type Person } from "@/lib/mock";
+import { ALL_TAGS, CITIES, ME, PEOPLE, type Person } from "@/lib/mock";
 import { useApp } from "@/lib/store";
 import { WarmthRing } from "@/components/WarmthRing";
-import { Heart, RotateCcw, Star, UserPlus, X, Zap, EyeOff, Globe2, MessageCircleQuestion } from "lucide-react";
+import { toast } from "sonner";
+import {
+  BadgeCheck,
+  Crown,
+  EyeOff,
+  Globe2,
+  Heart,
+  Info,
+  Lock,
+  MapPin,
+  MessageCircleQuestion,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+  Zap,
+} from "lucide-react";
 import { useDiscoverTuning } from "@/lib/tuning";
 import { TuningPanel } from "@/components/TuningPanel";
 
-
 type Mode = "normal" | "blind" | "passport" | "quiz";
+
+const MBTI_LIST = ["INFJ", "ENFP", "INTP", "INFP", "ENTJ", "ISFP", "ESFJ", "ESTP"];
+
+const QUIZ_QUESTIONS = [
+  {
+    q: "你週末最想做的事？",
+    opts: ["睡到自然醒", "出門探險", "在家看劇", "找朋友吃飯"],
+  },
+  {
+    q: "理想的約會場景？",
+    opts: ["咖啡廳聊天", "看一場電影", "市集散步", "開車兜風"],
+  },
+  {
+    q: "你是？",
+    opts: ["夜貓子", "晨型人", "看心情", "永遠很累"],
+  },
+];
+
+const PERSONAS = [
+  { key: "深夜咖啡哲學家", en: "Late-night Coffee Philosopher", emoji: "☕️", desc: "喜歡安靜有深度的對話，慢熱但真誠", descEn: "Loves calm, deep conversations — slow to warm up, deeply sincere" },
+  { key: "城市探險冒險家", en: "City Explorer", emoji: "🧭", desc: "好奇心滿點，隨時準備好出發去沒去過的地方", descEn: "Full of curiosity, always ready to explore somewhere new" },
+  { key: "溫柔氛圍收集者", en: "Cozy Vibe Collector", emoji: "🌙", desc: "重視相處的感覺與默契，喜歡把日常過得像電影", descEn: "Values chemistry and calm moments, turning everyday life into cinema" },
+  { key: "反差萌快樂夥伴", en: "Playful Soulmate", emoji: "✨", desc: "外表冷靜內心有趣，跟你在一起總有很多笑聲", descEn: "Calm on the outside, playful inside — endless laughs together" },
+];
+
+function computeQuizPersona(answers: number[]): (typeof PERSONAS)[number] {
+  const sum = answers.reduce((a, b) => a + b, 0);
+  return PERSONAS[sum % PERSONAS.length];
+}
+
+function computeResonance(person: Person, answers: number[]): number {
+  if (answers.length < 3) return 0;
+  const idx = parseInt(person.id.replace(/\D/g, ""), 10) || 0;
+  const matchScore =
+    (answers[0] === idx % 4 ? 1 : 0) +
+    (answers[1] === (idx + 1) % 4 ? 1 : 0) +
+    (answers[2] === (idx + 2) % 4 ? 1 : 0);
+  return Math.max(1, Math.min(3, matchScore + (person.warmth >= 85 ? 1 : 0)));
+}
 
 export default function Discover() {
   const tx = useTx();
   const t = useT();
+  const lang = useLang((s) => s.lang);
   const nav = useNavigate();
-  const myTags = useApp((s) => s.tags);
-  const [stack, setStack] = useState<Person[]>(PEOPLE);
+
+  const {
+    tags: myTags,
+    blocked,
+    swiped,
+    boostUntil,
+    quizAnswers,
+    quizPersona,
+    preferenceWeights,
+    plan,
+    dailySwipes,
+    recordSwipe,
+    undoSwipe,
+    resetSwipes,
+    activateBoost,
+    pushNotification,
+    setQuizResult,
+    clearQuiz,
+  } = useApp();
+
+  const effectiveTags = myTags.length ? myTags : ME.tags;
   const [history, setHistory] = useState<Person[]>([]);
   const [drag, setDrag] = useState({ x: 0, y: 0, dragging: false });
   const [match, setMatch] = useState<Person | null>(null);
   const [mode, setMode] = useState<Mode>("normal");
   const [city, setCity] = useState("台北");
-  const [quizStep, setQuizStep] = useState(0);
+  const [draftAnswers, setDraftAnswers] = useState<number[]>(() =>
+    quizAnswers.length === 3 ? quizAnswers : [],
+  );
+  const [prioritizeQuiz, setPrioritizeQuiz] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Filter sheet state
+  const [showFilters, setShowFilters] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [filterTag, setFilterTag] = useState<string | null>(null);
+  const [filterMbti, setFilterMbti] = useState<string | null>(null);
+
   const startRef = useRef({ x: 0, y: 0 });
+  const boostTimerRef = useRef<number | null>(null);
+  const flyTimerRef = useRef<number | null>(null);
 
   const { tuning, update, reset } = useDiscoverTuning();
   const SWIPE_THRESHOLD = tuning.swipeThreshold;
   const STAMP_FULL = tuning.stampFull;
   const [flying, setFlying] = useState<{ dir: 1 | -1 | 0; up?: boolean } | null>(null);
 
-  const top = stack[0];
+  const boostActive = boostUntil !== null && boostUntil > now;
+  const boostRemainSec = boostActive ? Math.max(0, Math.ceil((boostUntil! - now) / 1000)) : 0;
+
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayUsed = dailySwipes.date === todayKey ? dailySwipes.count : 0;
+  const dailyLimit = plan === "Premium" ? Infinity : plan === "Basic" ? 50 : 20;
+  const dailyRemain = dailyLimit === Infinity ? Infinity : Math.max(0, dailyLimit - todayUsed);
+
+  useEffect(() => {
+    if (!boostUntil || boostUntil <= Date.now()) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [boostUntil]);
+
+  useEffect(() => {
+    return () => {
+      if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
+      if (flyTimerRef.current) window.clearTimeout(flyTimerRef.current);
+    };
+  }, []);
+
+  const resonanceMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (quizAnswers.length === 3) {
+      for (const p of PEOPLE) {
+        map[p.id] = computeResonance(p, quizAnswers);
+      }
+    }
+    return map;
+  }, [quizAnswers]);
+
+  const rankedItems = useMemo(() => {
+    const available = PEOPLE.filter((p) => {
+      if (blocked.includes(p.id) || swiped[p.id]) return false;
+      if (verifiedOnly && !p.verified) return false;
+      if (filterTag && !p.tags.includes(filterTag)) return false;
+      if (plan === "Premium" && filterMbti && p.mbti !== filterMbti) return false;
+      return true;
+    }).map((p) => ({
+      person: p,
+      breakdown: computeVibeBreakdown(p, {
+        myTags: effectiveTags,
+        myMbti: ME.mbti,
+        myCity: mode === "passport" ? city : "台北",
+        weights: preferenceWeights,
+        quizResonance: resonanceMap[p.id],
+      }),
+    }));
+
+    if (mode === "passport") {
+      return [...available].sort((a, b) => {
+        const aLocal = a.person.city === city ? 1 : 0;
+        const bLocal = b.person.city === city ? 1 : 0;
+        if (bLocal !== aLocal) return bLocal - aLocal;
+        return b.breakdown.score - a.breakdown.score;
+      });
+    }
+    if (prioritizeQuiz && quizAnswers.length === 3) {
+      return [...available].sort((a, b) => {
+        const rDiff = (resonanceMap[b.person.id] ?? 0) - (resonanceMap[a.person.id] ?? 0);
+        return rDiff !== 0 ? rDiff : b.breakdown.score - a.breakdown.score;
+      });
+    }
+    return [...available].sort((a, b) => b.breakdown.score - a.breakdown.score);
+  }, [
+    blocked,
+    swiped,
+    verifiedOnly,
+    filterTag,
+    filterMbti,
+    plan,
+    effectiveTags,
+    mode,
+    city,
+    preferenceWeights,
+    resonanceMap,
+    prioritizeQuiz,
+    quizAnswers.length,
+  ]);
+
+  const stack = rankedItems.map((x) => x.person);
+  const topItem = rankedItems[0];
+  const top = topItem?.person;
+  const topBreakdown = topItem?.breakdown;
   const next2 = stack.slice(1, 3);
+
+  const localCount = useMemo(
+    () => stack.filter((p) => p.city === city).length,
+    [stack, city],
+  );
+
+  const activeFilterCount =
+    (verifiedOnly ? 1 : 0) + (filterTag ? 1 : 0) + (plan === "Premium" && filterMbti ? 1 : 0);
 
   const absX = Math.abs(drag.x);
   const intensity = Math.min(1, absX / SWIPE_THRESHOLD);
@@ -51,15 +231,19 @@ export default function Discover() {
   const stampActive = intensity >= 1;
 
   const handleAction = (kind: "like" | "pass" | "super") => {
-    if (!top) return;
-    // 飛出動畫
+    if (!top || flying) return;
+    if (dailyRemain === 0) {
+      toast(t("今日免費滑卡額度已用完，升級方案可享更多額度 ✨", "Daily swipe limit reached — upgrade for more ✨"));
+    }
+    const currentTop = top;
     setFlying({ dir: kind === "pass" ? -1 : 1, up: kind === "super" });
-    window.setTimeout(() => {
-      if (kind === "like" || kind === "super") {
-        if (Math.random() < 0.5) setMatch(top);
-      }
-      setHistory((h) => [top, ...h].slice(0, 5));
-      setStack((s) => s.slice(1));
+    flyTimerRef.current = window.setTimeout(() => {
+      const res = recordSwipe(currentTop.id, kind, {
+        isBlind: mode === "blind",
+        mode,
+      });
+      if (res.matched) setMatch(currentTop);
+      setHistory((h) => [currentTop, ...h].slice(0, 8));
       setDrag({ x: 0, y: 0, dragging: false });
       setFlying(null);
     }, 280);
@@ -85,67 +269,180 @@ export default function Discover() {
   };
 
   const undo = () => {
-    if (!history.length) return;
-    setStack((s) => [history[0], ...s]);
-    setHistory((h) => h.slice(1));
+    if (!history.length || flying) return;
+    const [last, ...rest] = history;
+    undoSwipe(last.id);
+    setHistory(rest);
+    toast(t(`已收回對 ${last.name} 的操作`, `Undid swipe on ${tx(last.name)}`));
   };
 
   const reload = () => {
-    setStack(PEOPLE);
+    resetSwipes();
+    setVerifiedOnly(false);
+    setFilterTag(null);
+    setFilterMbti(null);
     setHistory([]);
     setDrag({ x: 0, y: 0, dragging: false });
   };
 
-  // 切換模式時重置 quiz
-  const switchMode = (k: Mode) => {
-    setMode(k);
-    if (k !== "quiz") setQuizStep(0);
+  const handleBoost = () => {
+    activateBoost();
+    setNow(Date.now());
+    toast.success(t("⚡ Boost 已啟動！曝光度提升 3 倍", "⚡ Boost activated! 3x visibility for 30 min"));
+    if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
+    boostTimerRef.current = window.setTimeout(() => {
+      const candidates = PEOPLE.filter((p) => !blocked.includes(p.id));
+      const admirer = candidates[Math.floor(Math.random() * candidates.length)] ?? PEOPLE[0];
+      if (!admirer) return;
+      pushNotification({
+        type: "super",
+        text: `${admirer.name} 在 Boost 期間對你送出了 Super Like ⭐`,
+        targetPath: `/people/${admirer.id}`,
+      });
+      toast(t(`💜 ${admirer.name} 剛剛對你送出了 Super Like！`, `💜 ${tx(admirer.name)} just sent you a Super Like!`));
+    }, 1800);
   };
 
-  const commonTags = useMemo(() => top ? top.tags.filter((t) => myTags.includes(t)) : [], [top, myTags]);
+  const switchMode = (k: Mode) => {
+    setMode(k);
+    if (k === "quiz") {
+      setDraftAnswers(quizAnswers.length === 3 ? quizAnswers : []);
+    }
+  };
+
+  const answerQuiz = (optIdx: number) => {
+    const next = [...draftAnswers, optIdx].slice(0, 3);
+    setDraftAnswers(next);
+    if (next.length === 3) {
+      const persona = computeQuizPersona(next);
+      setQuizResult(next, persona.key);
+    }
+  };
+
+  const resetQuiz = () => {
+    clearQuiz();
+    setDraftAnswers([]);
+    setPrioritizeQuiz(false);
+  };
+
+  const exploreResonated = () => {
+    setPrioritizeQuiz(true);
+    setMode("normal");
+    toast.success(t("已為你優先排序共鳴對象 ✨", "Sorted matches by quiz resonance ✨"));
+  };
+
+  const commonTags = topBreakdown?.commonTags ?? [];
+  const topResonance = top ? resonanceMap[top.id] ?? 0 : 0;
 
   return (
     <PhoneShell>
-      <div className="h-full flex flex-col">
+      <div className="relative h-full flex flex-col">
         <AppHeader title={t("探索", "Discover")} />
 
-        {/* 模式切換 */}
-        <div className="px-5 pb-2 flex gap-2 overflow-x-auto no-scrollbar">
-          {[
-            { k: "normal", label: tx("一般"), icon: Heart },
-            { k: "blind", label: "Blind Date", icon: EyeOff },
-            { k: "passport", label: "Passport", icon: Globe2 },
-            { k: "quiz", label: tx("今日話題"), icon: MessageCircleQuestion },
-          ].map(({ k, label, icon: Icon }) => (
-            <button
-              key={k}
-              onClick={() => switchMode(k as Mode)}
-              className={`ripple press shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border transition ${
-                mode === k ? "bg-gradient-primary text-primary-foreground border-transparent shadow-glow" : "border-border text-muted-foreground"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" /> {label}
-            </button>
-          ))}
+        {/* 模式切換 + 篩選鈕 */}
+        <div className="px-5 pb-2 flex items-center gap-2">
+          <div className="flex-1 flex gap-2 overflow-x-auto no-scrollbar">
+            {[
+              { k: "normal", label: tx("一般"), icon: Heart },
+              { k: "blind", label: "Blind Date", icon: EyeOff },
+              { k: "passport", label: "Passport", icon: Globe2 },
+              { k: "quiz", label: tx("今日話題"), icon: MessageCircleQuestion },
+            ].map(({ k, label, icon: Icon }) => (
+              <button
+                key={k}
+                onClick={() => switchMode(k as Mode)}
+                className={`ripple press shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border transition ${
+                  mode === k ? "bg-gradient-primary text-primary-foreground border-transparent shadow-glow" : "border-border text-muted-foreground"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" /> {label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setShowFilters(true)}
+            aria-label={t("篩選條件", "Filters")}
+            className={`relative press shrink-0 p-2 rounded-full border transition ${
+              activeFilterCount > 0 ? "border-primary bg-primary/20 text-primary-glow" : "border-border text-muted-foreground"
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            {activeFilterCount > 0 && (
+              <span className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-primary text-[9px] font-bold text-primary-foreground grid place-items-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* 今日額度 + Boost 狀態列 */}
+        <div className="px-5 pb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>
+            {plan === "Premium" ? (
+              <span className="text-primary-glow flex items-center gap-1">
+                <Crown className="h-3 w-3 text-amber-300" /> {t("Premium 無限滑卡 ∞", "Premium Unlimited ∞")}
+              </span>
+            ) : (
+              <span>
+                {t("今日剩餘滑卡", "Swipes left today")}:{" "}
+                <strong className="text-foreground">
+                  {dailyRemain}/{dailyLimit}
+                </strong>
+              </span>
+            )}
+          </span>
+          {boostActive && (
+            <span className="text-primary-glow flex items-center gap-1">
+              <Zap className="h-3 w-3 text-amber-300 animate-pulse" />
+              <strong className="font-mono">
+                {String(Math.floor(boostRemainSec / 60)).padStart(2, "0")}:
+                {String(boostRemainSec % 60).padStart(2, "0")}
+              </strong>
+            </span>
+          )}
         </div>
 
         {mode === "passport" && (
-          <div className="px-5 pb-2 flex gap-2 overflow-x-auto no-scrollbar animate-slide-down">
-            {CITIES.map((c) => (
-              <button key={c} onClick={() => setCity(c)} className={`shrink-0 px-3 py-1 rounded-full text-xs border ${city === c ? "bg-primary/20 border-primary text-primary-glow" : "border-border text-muted-foreground"}`}>
-                {tx(c)}
-              </button>
-            ))}
+          <div className="px-5 pb-2 space-y-1.5 animate-slide-down">
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {CITIES.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setCity(c)}
+                  className={`shrink-0 px-3 py-1 rounded-full text-xs border transition ${
+                    city === c ? "bg-primary/20 border-primary text-primary-glow" : "border-border text-muted-foreground"
+                  }`}
+                >
+                  {tx(c)}
+                </button>
+              ))}
+            </div>
+            {localCount < 3 && (
+              <p className="text-[11px] text-muted-foreground flex items-center justify-between">
+                <span>
+                  📍 {tx(city)} {t("本地", "locals")} {localCount} {t("位", "available")}
+                </span>
+                {localCount === 0 && (
+                  <button onClick={reload} className="text-primary underline">
+                    {tx("重新整理推薦")}
+                  </button>
+                )}
+              </p>
+            )}
           </div>
         )}
 
         {/* 卡片堆 */}
-        <div className="relative flex-1 mx-5 mt-2 mb-2" style={{ perspective: "1200px" }}>
+        <div className="relative flex-1 mx-5 mt-1 mb-2" style={{ perspective: "1200px" }}>
           {!top && mode !== "quiz" && (
             <div className="h-full grid place-items-center text-center animate-pop-in">
               <div>
                 <div className="text-5xl mb-3">🌙</div>
-                <p className="text-muted-foreground">{tx("今天先到這裡")}<br />{tx("明天再為你帶來新朋友")}</p>
+                <p className="text-muted-foreground">
+                  {tx("今天先到這裡")}
+                  <br />
+                  {tx("明天再為你帶來新朋友")}
+                </p>
                 <button
                   onClick={reload}
                   className="ripple press mt-5 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-primary text-primary-foreground text-xs font-bold shadow-glow"
@@ -155,165 +452,232 @@ export default function Discover() {
               </div>
             </div>
           )}
-          {next2.map((p, i) => (
-            <div
-              key={p.id + i}
-              className="absolute inset-0 rounded-3xl glass shadow-card"
-              style={{
-                transform: `translateY(${(i + 1) * 10 - eased * (i === 0 ? 8 : 4)}px) scale(${1 - (i + 1) * 0.05 + eased * (i === 0 ? 0.04 : 0.02)}) rotateX(${4 - eased * 3}deg)`,
-                opacity: 0.55 - i * 0.18 + eased * 0.2,
-                transition: drag.dragging ? "none" : "transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .35s",
-                transformOrigin: "center bottom",
-                zIndex: 1,
-              }}
-            />
-          ))}
-
-          {mode === "quiz" ? (
-            <QuizCard step={quizStep} onAnswer={() => setQuizStep((s) => Math.min(3, s + 1))} done={quizStep >= 3} />
-          ) : top && (
-            <div
-              key={top.id}
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp}
-              className="absolute inset-0 rounded-3xl overflow-hidden cursor-grab active:cursor-grabbing animate-card-entry shadow-card touch-none select-none"
-              style={{
-                transform: flying
-                  ? `translate(${flying.dir * 600}px, ${flying.up ? -800 : 200}px) rotate(${flying.dir * 35}deg) scale(0.9)`
-                  : `translate3d(${drag.x}px, ${liftY}px, 0) rotate(${rotate}deg) rotateY(${drag.x / tuning.perspective}deg) rotateX(${-liftY / tuning.perspective}deg) scale(${scale})`,
-                transition: drag.dragging
-                  ? "none"
-                  : flying
-                    ? "transform .28s cubic-bezier(.4,0,.7,.3), opacity .28s"
-                    : "transform .4s cubic-bezier(.2,.9,.3,1.2)",
-                opacity: flying ? 0 : 1,
-                zIndex: 10,
-                transformStyle: "preserve-3d",
-                willChange: "transform",
-                boxShadow: `0 ${20 + eased * 30}px ${50 + eased * 40}px -15px hsl(258 60% 4% / ${0.6 + eased * 0.2})`,
-              }}
-            >
-              {/* 背景漸層 */}
-              <div className={`absolute inset-0 bg-gradient-to-br ${top.color} opacity-90`} />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-
-              {/* 拖拽方向色暈 */}
+          {mode !== "quiz" &&
+            next2.map((p, i) => (
               <div
-                className="absolute inset-0 pointer-events-none"
+                key={p.id + i}
+                className="absolute inset-0 rounded-3xl glass shadow-card"
                 style={{
-                  opacity: eased * 0.55,
-                  background: drag.x > 0
-                    ? "radial-gradient(circle at 25% 50%, hsl(var(--success) / .55), transparent 60%)"
-                    : drag.x < 0
-                      ? "radial-gradient(circle at 75% 50%, hsl(var(--rose) / .55), transparent 60%)"
-                      : "radial-gradient(circle at 50% 25%, hsl(200 90% 60% / .55), transparent 60%)",
+                  transform: `translateY(${(i + 1) * 10 - eased * (i === 0 ? 8 : 4)}px) scale(${1 - (i + 1) * 0.05 + eased * (i === 0 ? 0.04 : 0.02)}) rotateX(${4 - eased * 3}deg)`,
+                  opacity: 0.55 - i * 0.18 + eased * 0.2,
+                  transition: drag.dragging ? "none" : "transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .35s",
+                  transformOrigin: "center bottom",
+                  zIndex: 1,
                 }}
               />
+            ))}
 
-              {/* 照片 / Blind — 微視差 */}
-              {mode === "blind" ? (
+          {mode === "quiz" ? (
+            <QuizCard
+              answers={draftAnswers}
+              personaKey={quizPersona}
+              onAnswer={answerQuiz}
+              onReset={resetQuiz}
+              onExplore={exploreResonated}
+            />
+          ) : (
+            top && (
+              <div
+                key={top.id}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+                className="absolute inset-0 rounded-3xl overflow-hidden cursor-grab active:cursor-grabbing animate-card-entry shadow-card touch-none select-none"
+                style={{
+                  transform: flying
+                    ? `translate(${flying.dir * 600}px, ${flying.up ? -800 : 200}px) rotate(${flying.dir * 35}deg) scale(0.9)`
+                    : `translate3d(${drag.x}px, ${liftY}px, 0) rotate(${rotate}deg) rotateY(${drag.x / tuning.perspective}deg) rotateX(${-liftY / tuning.perspective}deg) scale(${scale})`,
+                  transition: drag.dragging
+                    ? "none"
+                    : flying
+                      ? "transform .28s cubic-bezier(.4,0,.7,.3), opacity .28s"
+                      : "transform .4s cubic-bezier(.2,.9,.3,1.2)",
+                  opacity: flying ? 0 : 1,
+                  zIndex: 10,
+                  transformStyle: "preserve-3d",
+                  willChange: "transform",
+                  boxShadow: `0 ${20 + eased * 30}px ${50 + eased * 40}px -15px hsl(258 60% 4% / ${0.6 + eased * 0.2})`,
+                }}
+              >
+                {/* 背景漸層 */}
+                <div className={`absolute inset-0 bg-gradient-to-br ${top.color} opacity-90`} />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+
+                {/* 拖拽方向色暈 */}
                 <div
-                  className="absolute inset-0 flex items-center justify-center text-[140px] drop-shadow-2xl pointer-events-none"
-                  style={{ transform: `translate(${drag.x * tuning.parallax}px, ${liftY * tuning.parallax}px)` }}
-                >
-                  🎭
-                </div>
-              ) : (
-                <div
-                  className="absolute inset-0 overflow-hidden pointer-events-none"
-                  style={{ transform: `translate(${drag.x * tuning.parallax * 0.6}px, ${liftY * tuning.parallax * 0.6}px) scale(1.08)` }}
-                >
-                  <img
-                    src={top.photo}
-                    alt={`${tx(top.name)}${tx("的照片")}`}
-                    width={768}
-                    height={1024}
-                    loading="lazy"
-                    draggable={false}
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/10" />
-                </div>
-              )}
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    opacity: eased * 0.55,
+                    background:
+                      drag.x > 0
+                        ? "radial-gradient(circle at 25% 50%, hsl(var(--success) / .55), transparent 60%)"
+                        : drag.x < 0
+                          ? "radial-gradient(circle at 75% 50%, hsl(var(--rose) / .55), transparent 60%)"
+                          : "radial-gradient(circle at 50% 25%, hsl(200 90% 60% / .55), transparent 60%)",
+                  }}
+                />
 
-              {/* LIKE / PASS / SUPER 戳記 — 隨強度縮放 + 觸發時發光 */}
-              <div
-                className="absolute top-12 left-6 px-4 py-1.5 border-4 border-success rounded-xl text-success font-black text-3xl tracking-widest pointer-events-none"
-                style={{
-                  opacity: likeOpacity,
-                  transform: `rotate(-15deg) scale(${0.7 + likeOpacity * 0.4})`,
-                  textShadow: `0 0 ${likeOpacity * 20}px hsl(var(--success) / .8)`,
-                  filter: stampActive && drag.x > 0 ? "drop-shadow(0 0 14px hsl(var(--success)))" : "none",
-                }}
-              >LIKE</div>
-              <div
-                className="absolute top-12 right-6 px-4 py-1.5 border-4 border-rose rounded-xl text-rose font-black text-3xl tracking-widest pointer-events-none"
-                style={{
-                  opacity: passOpacity,
-                  transform: `rotate(15deg) scale(${0.7 + passOpacity * 0.4})`,
-                  textShadow: `0 0 ${passOpacity * 20}px hsl(var(--rose) / .8)`,
-                  filter: stampActive && drag.x < 0 ? "drop-shadow(0 0 14px hsl(var(--rose)))" : "none",
-                }}
-              >PASS</div>
-              <div
-                className="absolute top-1/4 left-1/2 px-4 py-1.5 border-4 border-sky-400 rounded-xl text-sky-300 font-black text-3xl tracking-widest pointer-events-none"
-                style={{
-                  opacity: superOpacity,
-                  transform: `translateX(-50%) scale(${0.7 + superOpacity * 0.4})`,
-                  textShadow: `0 0 ${superOpacity * 20}px hsl(200 90% 60% / .9)`,
-                }}
-              >SUPER</div>
-
-              {/* 暖度 */}
-              <div className="absolute top-4 right-4 bg-black/40 backdrop-blur rounded-full p-1">
-                <WarmthRing value={top.warmth} size={44} />
-              </div>
-
-              {/* 內容 */}
-              <div className="absolute inset-x-0 bottom-0 p-5 text-white space-y-3">
-                <div className="flex items-end gap-2">
-                  <h2 className="text-3xl font-black">{mode === "blind" ? tx("神秘人") : tx(top.name)}</h2>
-                  <span className="text-xl mb-0.5">{top.age}</span>
-                  {mode !== "blind" && null}
-                  <span className="ml-auto text-xs px-2 py-0.5 rounded-full bg-white/20 backdrop-blur">{top.mbti}</span>
-                </div>
-                <p className="text-sm text-white/90">{mode === "blind" ? tx("傳 5 則訊息後解鎖真實樣貌") : tx(top.bio)}</p>
-                {mode !== "blind" && (
-                  <div className="rounded-xl bg-white/15 backdrop-blur p-3">
-                    <p className="text-[11px] text-white/70">{tx(top.prompt.q)}</p>
-                    <p className="text-sm font-medium mt-0.5">「{tx(top.prompt.a)}」</p>
+                {/* 照片 / Blind — 微視差 */}
+                {mode === "blind" ? (
+                  <div
+                    className="absolute inset-0 flex items-center justify-center text-[140px] drop-shadow-2xl pointer-events-none"
+                    style={{ transform: `translate(${drag.x * tuning.parallax}px, ${liftY * tuning.parallax}px)` }}
+                  >
+                    🎭
+                  </div>
+                ) : (
+                  <div
+                    className="absolute inset-0 overflow-hidden pointer-events-none"
+                    style={{
+                      transform: `translate(${drag.x * tuning.parallax * 0.6}px, ${liftY * tuning.parallax * 0.6}px) scale(1.08)`,
+                    }}
+                  >
+                    <img
+                      src={top.photo}
+                      alt={`${tx(top.name)}${tx("的照片")}`}
+                      width={768}
+                      height={1024}
+                      loading="lazy"
+                      draggable={false}
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/10" />
                   </div>
                 )}
-                <div className="flex flex-wrap gap-1.5">
-                  {top.tags.slice(0, 4).map((t) => (
-                    <span key={t} className={`text-[11px] px-2 py-0.5 rounded-full ${commonTags.includes(t) ? "bg-primary/80 text-white" : "bg-white/20"}`}>{tx(t)}</span>
-                  ))}
-                  {commonTags.length > 0 && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary text-white font-bold">{tx("共同")} {commonTags.length}</span>
+
+                {/* LIKE / PASS / SUPER 戳記 */}
+                <div
+                  className="absolute top-12 left-6 px-4 py-1.5 border-4 border-success rounded-xl text-success font-black text-3xl tracking-widest pointer-events-none"
+                  style={{
+                    opacity: likeOpacity,
+                    transform: `rotate(-15deg) scale(${0.7 + likeOpacity * 0.4})`,
+                    textShadow: `0 0 ${likeOpacity * 20}px hsl(var(--success) / .8)`,
+                    filter: stampActive && drag.x > 0 ? "drop-shadow(0 0 14px hsl(var(--success)))" : "none",
+                  }}
+                >
+                  LIKE
+                </div>
+                <div
+                  className="absolute top-12 right-6 px-4 py-1.5 border-4 border-rose rounded-xl text-rose font-black text-3xl tracking-widest pointer-events-none"
+                  style={{
+                    opacity: passOpacity,
+                    transform: `rotate(15deg) scale(${0.7 + passOpacity * 0.4})`,
+                    textShadow: `0 0 ${passOpacity * 20}px hsl(var(--rose) / .8)`,
+                    filter: stampActive && drag.x < 0 ? "drop-shadow(0 0 14px hsl(var(--rose)))" : "none",
+                  }}
+                >
+                  PASS
+                </div>
+                <div
+                  className="absolute top-1/4 left-1/2 px-4 py-1.5 border-4 border-sky-400 rounded-xl text-sky-300 font-black text-3xl tracking-widest pointer-events-none"
+                  style={{
+                    opacity: superOpacity,
+                    transform: `translateX(-50%) scale(${0.7 + superOpacity * 0.4})`,
+                    textShadow: `0 0 ${superOpacity * 20}px hsl(200 90% 60% / .9)`,
+                  }}
+                >
+                  SUPER
+                </div>
+
+                {/* 左上角徽章 */}
+                <div className="absolute top-4 left-4 flex flex-col gap-1.5">
+                  {mode === "passport" && (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/55 text-white backdrop-blur border border-white/15">
+                      <MapPin className="h-3 w-3 text-primary-glow" /> {tx(top.city)}
+                    </span>
+                  )}
+                  {prioritizeQuiz && topResonance > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-primary/80 text-white backdrop-blur font-medium shadow-glow">
+                      <Sparkles className="h-3 w-3" /> {t("共鳴", "Resonance")} {topResonance}/3
+                    </span>
                   )}
                 </div>
+
+                {/* Vibe 分數 + 檔案詳情鈕 */}
+                <div className="absolute top-4 right-4 flex items-center gap-2">
+                  {mode !== "blind" && (
+                    <button
+                      type="button"
+                      aria-label={t("查看檔案", "View profile")}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        nav(`/people/${top.id}`);
+                      }}
+                      className="press h-9 w-9 rounded-full bg-black/45 backdrop-blur grid place-items-center text-white/90 hover:bg-black/65"
+                    >
+                      <Info className="h-4 w-4" />
+                    </button>
+                  )}
+                  <div className="bg-black/40 backdrop-blur rounded-full p-1" title="Vibe Score">
+                    <WarmthRing value={topBreakdown?.score ?? top.warmth} size={44} />
+                  </div>
+                </div>
+
+                {/* 內容 */}
+                <div className="absolute inset-x-0 bottom-0 p-5 text-white space-y-3">
+                  <div className="flex items-end gap-2">
+                    <h2 className="text-3xl font-black flex items-center gap-1.5">
+                      <span>{mode === "blind" ? tx("神秘人") : tx(top.name)}</span>
+                      {mode !== "blind" && top.verified && (
+                        <BadgeCheck className="h-5 w-5 text-sky-400 shrink-0" />
+                      )}
+                    </h2>
+                    <span className="text-xl mb-0.5">{top.age}</span>
+                    {mode !== "blind" && (
+                      <span className="text-xs text-white/75 mb-1 flex items-center gap-0.5">
+                        <MapPin className="h-3 w-3" /> {tx(top.city)}
+                      </span>
+                    )}
+                    <span className="ml-auto text-xs px-2 py-0.5 rounded-full bg-white/20 backdrop-blur">{top.mbti}</span>
+                  </div>
+                  <p className="text-sm text-white/90">
+                    {mode === "blind" ? tx("傳 5 則訊息後解鎖真實樣貌") : tx(top.bio)}
+                  </p>
+                  {mode !== "blind" && (
+                    <div className="rounded-xl bg-white/15 backdrop-blur p-3">
+                      <p className="text-[11px] text-white/70">{tx(top.prompt.q)}</p>
+                      <p className="text-sm font-medium mt-0.5">「{tx(top.prompt.a)}」</p>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {top.tags.slice(0, 4).map((tag) => (
+                      <span
+                        key={tag}
+                        className={`text-[11px] px-2 py-0.5 rounded-full ${commonTags.includes(tag) ? "bg-primary/80 text-white" : "bg-white/20"}`}
+                      >
+                        {tx(tag)}
+                      </span>
+                    ))}
+                    {commonTags.length > 0 && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary text-white font-bold">
+                        {tx("共同")} {commonTags.length}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
+            )
           )}
         </div>
 
         {/* 5 個操作鈕 */}
         <div className="px-5 pb-[88px] flex items-center justify-between">
           {[
-            { kind: "undo", icon: RotateCcw, color: "text-amber-400", onClick: undo },
-            { kind: "pass", icon: X, color: "text-rose", onClick: () => handleAction("pass") },
-            { kind: "super", icon: Star, color: "text-sky-400", onClick: () => handleAction("super"), big: true },
-            { kind: "like", icon: Heart, color: "text-success", onClick: () => handleAction("like") },
-            { kind: "boost", icon: Zap, color: "text-purple-300", onClick: () => {} },
-          ].map(({ kind, icon: Icon, color, onClick, big }) => (
+            { kind: "undo", icon: RotateCcw, color: "text-amber-400", onClick: undo, disabled: history.length === 0 },
+            { kind: "pass", icon: X, color: "text-rose", onClick: () => handleAction("pass"), disabled: !top || mode === "quiz" },
+            { kind: "super", icon: Star, color: "text-sky-400", onClick: () => handleAction("super"), big: true, disabled: !top || mode === "quiz" },
+            { kind: "like", icon: Heart, color: "text-success", onClick: () => handleAction("like"), disabled: !top || mode === "quiz" },
+            { kind: "boost", icon: Zap, color: boostActive ? "text-amber-300" : "text-purple-300", onClick: handleBoost, active: boostActive },
+          ].map(({ kind, icon: Icon, color, onClick, big, disabled, active }) => (
             <button
               key={kind}
               onClick={onClick}
-              className={`ripple press grid place-items-center rounded-full glass-strong border border-primary/20 hover:border-primary/60 transition group ${
-                big ? "h-16 w-16" : "h-14 w-14"
-              }`}
+              disabled={disabled}
+              className={`ripple press grid place-items-center rounded-full glass-strong border transition group disabled:opacity-40 ${
+                active ? "border-primary shadow-glow" : "border-primary/20 hover:border-primary/60"
+              } ${big ? "h-16 w-16" : "h-14 w-14"}`}
             >
               <Icon className={`${color} ${big ? "h-7 w-7" : "h-6 w-6"} transition-transform group-hover:scale-125 group-hover:rotate-12`} />
             </button>
@@ -321,37 +685,222 @@ export default function Discover() {
         </div>
 
         <TuningPanel tuning={tuning} onChange={update} onReset={reset} />
-        {match && <MatchModal person={match} onClose={() => setMatch(null)} onChat={() => { setMatch(null); nav(`/chat/${match.id}`); }} />}
+        {match && (
+          <MatchModal
+            person={match}
+            onClose={() => setMatch(null)}
+            onChat={() => {
+              const id = match.id;
+              setMatch(null);
+              nav(`/chat/${id}`);
+            }}
+          />
+        )}
         <TabBar />
+
+        {/* 進階篩選抽屜 */}
+        {showFilters && (
+          <div
+            className="absolute inset-0 z-50 bg-background/70 backdrop-blur-sm flex items-end"
+            onClick={() => setShowFilters(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[85%] overflow-y-auto rounded-t-3xl bg-card border-t border-border p-5 space-y-5 animate-slide-up"
+            >
+              <div className="flex items-center justify-between">
+                <p className="font-bold flex items-center gap-2">
+                  <SlidersHorizontal className="h-4 w-4 text-primary" /> {t("探索篩選", "Discovery Filters")}
+                </p>
+                <button onClick={() => setShowFilters(false)} className="press">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between rounded-2xl glass border border-border px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <BadgeCheck className="h-4 w-4 text-sky-400" />
+                  <span className="text-sm">{t("僅看已驗證真人", "Verified profiles only")}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVerifiedOnly((v) => !v)}
+                  className={`relative w-11 h-6 rounded-full transition press ${
+                    verifiedOnly ? "bg-gradient-primary" : "bg-muted"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                      verifiedOnly ? "left-[22px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div>
+                <p className="text-xs text-muted-foreground mb-2">{t("興趣標籤篩選", "Filter by interest")}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {ALL_TAGS.map((tag) => (
+                    <button
+                      key={tag}
+                      onClick={() => setFilterTag(filterTag === tag ? null : tag)}
+                      className={`press text-xs px-3 py-1 rounded-full border ${
+                        filterTag === tag
+                          ? "bg-primary/25 border-primary text-primary-glow"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {tx(tag)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                    MBTI {t("進階篩選", "Filter")}
+                    {plan !== "Premium" && (
+                      <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300">
+                        <Lock className="h-3 w-3" /> Premium
+                      </span>
+                    )}
+                  </p>
+                  {plan !== "Premium" && (
+                    <Link to="/membership" className="text-[11px] text-primary underline">
+                      {t("升級 Premium 解鎖", "Upgrade to unlock")}
+                    </Link>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {MBTI_LIST.map((m) => (
+                    <button
+                      key={m}
+                      disabled={plan !== "Premium"}
+                      onClick={() => setFilterMbti(filterMbti === m ? null : m)}
+                      className={`press text-xs px-3 py-1 rounded-full border disabled:opacity-45 ${
+                        plan === "Premium" && filterMbti === m
+                          ? "bg-primary/25 border-primary text-primary-glow"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setVerifiedOnly(false);
+                    setFilterTag(null);
+                    setFilterMbti(null);
+                  }}
+                  className="press flex-1 py-2.5 rounded-2xl border border-border text-xs text-muted-foreground"
+                >
+                  {t("清除條件", "Clear")}
+                </button>
+                <button
+                  onClick={() => setShowFilters(false)}
+                  className="ripple press flex-1 py-2.5 rounded-2xl bg-gradient-primary text-primary-foreground text-xs font-bold shadow-glow"
+                >
+                  {t(`套用（${stack.length} 位）`, `Apply (${stack.length})`)}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </PhoneShell>
   );
 }
 
-function QuizCard({ step, onAnswer, done }: { step: number; onAnswer: () => void; done: boolean }) {
+function QuizCard({
+  answers,
+  personaKey,
+  onAnswer,
+  onReset,
+  onExplore,
+}: {
+  answers: number[];
+  personaKey: string | null;
+  onAnswer: (idx: number) => void;
+  onReset: () => void;
+  onExplore: () => void;
+}) {
   const tx = useTx();
-  const questions = [
-    { q: "你週末最想做的事？", opts: ["睡到自然醒", "出門探險", "在家看劇", "找朋友吃飯"] },
-    { q: "理想的約會場景？", opts: ["咖啡廳聊天", "看一場電影", "市集散步", "開車兜風"] },
-    { q: "你是？", opts: ["夜貓子", "晨型人", "看心情", "永遠很累"] },
-  ];
-  if (done) return (
-    <div className="absolute inset-0 rounded-3xl glass-strong p-8 flex flex-col items-center justify-center text-center animate-pop-in">
-      <div className="text-6xl mb-4 animate-heart-beat">✨</div>
-      <h3 className="text-xl font-bold text-gradient">{tx("為你找到5位有共鳴的朋友")}</h3>
-      <p className="text-sm text-muted-foreground mt-2">{tx("已加入今日推薦")}</p>
-    </div>
-  );
-  const cur = questions[step];
+  const t = useT();
+  const lang = useLang((s) => s.lang);
+  const done = answers.length >= 3;
+
+  if (done) {
+    const persona = PERSONAS.find((p) => p.key === personaKey) ?? computeQuizPersona(answers);
+    const topMatches = [...PEOPLE]
+      .map((p) => ({ person: p, score: computeResonance(p, answers) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+
+    return (
+      <div className="absolute inset-0 rounded-3xl glass-strong p-5 flex flex-col justify-between animate-pop-in overflow-y-auto">
+        <div className="text-center">
+          <div className="text-5xl mb-2 animate-heart-beat">{persona.emoji}</div>
+          <p className="text-[11px] text-primary-glow uppercase tracking-wider">{t("你的今日靈魂頻率", "Today's Vibe Persona")}</p>
+          <h3 className="text-xl font-black text-gradient mt-0.5">{lang === "en" ? persona.en : persona.key}</h3>
+          <p className="text-xs text-muted-foreground mt-1">{lang === "en" ? persona.descEn : persona.desc}</p>
+        </div>
+
+        <div className="space-y-2 my-3">
+          <p className="text-xs font-medium text-muted-foreground">{tx("為你找到最有共鳴的朋友")}</p>
+          {topMatches.map(({ person, score }) => (
+            <div key={person.id} className="flex items-center gap-3 rounded-2xl glass border border-border p-2.5">
+              <img src={person.photo} alt={person.name} className="h-10 w-10 rounded-full object-cover" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate">
+                  {tx(person.name)} · {person.age}
+                </p>
+                <p className="text-[11px] text-muted-foreground truncate">
+                  {person.tags.slice(0, 2).map((tag) => tx(tag)).join(" / ")}
+                </p>
+              </div>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow font-semibold">
+                ✨ {score}/3
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="space-y-2">
+          <button
+            onClick={onExplore}
+            className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow"
+          >
+            {t("立即探索共鳴對象", "Explore resonated friends")}
+          </button>
+          <button onClick={onReset} className="press w-full py-2 text-xs text-muted-foreground hover:text-foreground">
+            {t("重新測驗", "Retake quiz")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const step = answers.length;
+  const cur = QUIZ_QUESTIONS[step];
   return (
     <div className="absolute inset-0 rounded-3xl glass-strong p-6 flex flex-col animate-card-entry">
-      <p className="text-xs text-muted-foreground">{tx("今日話題")} {step + 1} / 3</p>
+      <p className="text-xs text-muted-foreground">
+        {tx("今日話題")} {step + 1} / 3
+      </p>
       <h3 className="mt-2 text-2xl font-bold leading-snug">{tx(cur.q)}</h3>
       <div className="mt-6 space-y-3 flex-1">
         {cur.opts.map((o, i) => (
-          <button key={o} onClick={onAnswer}
+          <button
+            key={o}
+            onClick={() => onAnswer(i)}
             style={{ animationDelay: `${i * 60}ms` }}
-            className="ripple press w-full text-left rounded-2xl border border-border p-4 hover:border-primary hover:bg-primary/10 transition animate-slide-right">
+            className="ripple press w-full text-left rounded-2xl border border-border p-4 hover:border-primary hover:bg-primary/10 transition animate-slide-right"
+          >
             {tx(o)}
           </button>
         ))}
@@ -364,32 +913,43 @@ function MatchModal({ person, onClose, onChat }: { person: Person; onClose: () =
   const tx = useTx();
   return (
     <div className="absolute inset-0 z-40 grid place-items-center bg-black/60 backdrop-blur-sm animate-pop-in" onClick={onClose}>
-      {/* 彩屑 */}
       {Array.from({ length: 28 }).map((_, i) => (
         <span
           key={i}
           className="absolute top-0 w-2 h-3 rounded-sm animate-confetti"
           style={{
-            left: `${Math.random() * 100}%`,
-            ["--tx" as any]: `${(Math.random() - 0.5) * 200}px`,
-            background: ["#a78bfa","#f0abfc","#fbbf24","#34d399","#fb7185"][i % 5],
+            left: `${(i * 3.7) % 100}%`,
+            "--tx": `${((i % 7) - 3) * 32}px`,
+            background: ["#a78bfa", "#f0abfc", "#fbbf24", "#34d399", "#fb7185"][i % 5],
             animationDelay: `${(i * 0.05).toFixed(2)}s`,
-          }}
+          } as CSSProperties}
         />
       ))}
       <div className="relative w-[85%] glass-strong rounded-3xl p-7 text-center shadow-card" onClick={(e) => e.stopPropagation()}>
         <div className="text-6xl animate-heart-beat">💜</div>
         <h2 className="mt-3 text-2xl font-black text-gradient">{tx("配對成功！")}</h2>
-        <p className="text-sm text-muted-foreground mt-1">{tx("你和")} {tx(person.name)} {tx("互相喜歡了")}</p>
+        <p className="text-sm text-muted-foreground mt-1">
+          {tx("你和")} {tx(person.name)} {tx("互相喜歡了")}
+        </p>
         <div className="mt-4 flex justify-center gap-3 text-4xl">
-          <span>{person.avatar}</span><span className="self-center text-primary">💞</span><span>🫶</span>
+          <span>{person.avatar}</span>
+          <span className="self-center text-primary">💞</span>
+          <span>🫶</span>
         </div>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-          {person.tags.slice(0, 3).map((t) => <span key={t} className="text-[11px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow">{tx(t)}</span>)}
+          {person.tags.slice(0, 3).map((tag) => (
+            <span key={tag} className="text-[11px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow">
+              {tx(tag)}
+            </span>
+          ))}
         </div>
         <div className="mt-6 space-y-2">
-          <button onClick={onChat} className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow">{tx("直接開聊")}</button>
-          <button onClick={onClose} className="ripple press w-full py-3 rounded-2xl border border-border text-muted-foreground">{tx("稍後再說")}</button>
+          <button onClick={onChat} className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow">
+            {tx("直接開聊")}
+          </button>
+          <button onClick={onClose} className="ripple press w-full py-3 rounded-2xl border border-border text-muted-foreground">
+            {tx("稍後再說")}
+          </button>
         </div>
       </div>
     </div>

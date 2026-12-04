@@ -1,55 +1,217 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { ME, ALL_TAGS } from "@/lib/mock";
+import { ME, ALL_TAGS, PEOPLE } from "@/lib/mock";
 import { useApp } from "@/lib/store";
+import { compressImageToDataUrl } from "@/lib/imageUpload";
 import { WarmthRing } from "@/components/WarmthRing";
-import { Camera, Crown, Edit3, LogOut, Plus, Settings, Sparkles, Wallet, X } from "lucide-react";
+import {
+  BadgeCheck,
+  Camera,
+  Crown,
+  Edit3,
+  Loader2,
+  LogOut,
+  Plus,
+  RotateCcw,
+  Settings,
+  ShieldBan,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wallet,
+  X,
+} from "lucide-react";
 import { AIIntroSheet } from "@/components/AIIntroSheet";
 import { useT, useTx } from "@/lib/i18n";
+import { toast } from "sonner";
+
+const PLACEHOLDER_EMOJIS = ["🌸", "🌙", "☕️", "📷", "🎨", "🍓"];
+const GESTURES = [
+  { emoji: "✌️", zh: "比出 V 手勢", en: "Show a Peace sign ✌️" },
+  { emoji: "🫶", zh: "比愛心手勢", en: "Make a heart hand sign 🫶" },
+  { emoji: "👍", zh: "比出讚手勢", en: "Give a thumbs-up 👍" },
+];
 
 export default function Profile() {
   const nav = useNavigate();
   const t = useT();
   const tx = useTx();
-  const { wallet, nickname, tags: myTags, setTags, setStage } = useApp();
+  const {
+    wallet,
+    nickname,
+    tags: myTags,
+    bio,
+    avatarDataUrl,
+    photoUrls,
+    matches,
+    blocked,
+    privacy,
+    plan,
+    verified,
+    verifiedAt,
+    setTags,
+    setBio,
+    setAvatarDataUrl,
+    addPhotoUrl,
+    removePhotoUrl,
+    setVerified,
+    pushNotification,
+    toggleBlock,
+    updatePrivacy,
+    resetDemoData,
+    setStage,
+  } = useApp();
+
   const tags = myTags.length ? myTags : ME.tags;
   const [editing, setEditing] = useState(false);
-  const [bio, setBio] = useState(ME.bio);
   const [showAdd, setShowAdd] = useState(false);
   const [showAI, setShowAI] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showVerify, setShowVerify] = useState(false);
+  const [verifyStep, setVerifyStep] = useState<"ready" | "checking" | "done">("ready");
+  const [verifyPreview, setVerifyPreview] = useState<string | null>(null);
+  const [gestureIdx] = useState(() => Math.floor(Math.random() * GESTURES.length));
 
-  const removeTag = (t: string) => setTags(tags.filter((x) => x !== t));
-  const addTag = (t: string) => { if (!tags.includes(t)) setTags([...tags, t]); };
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const verifyInputRef = useRef<HTMLInputElement>(null);
 
-  const logout = () => { setStage("wallet"); nav("/"); };
+  const removeTag = (tag: string) => setTags(tags.filter((x) => x !== tag));
+  const addTag = (tag: string) => {
+    if (!tags.includes(tag)) setTags([...tags, tag]);
+  };
+
+  const logout = () => {
+    setStage("wallet");
+    nav("/");
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 320, 0.8);
+      setAvatarDataUrl(dataUrl);
+      toast.success(t("頭像已更新", "Avatar updated"));
+    } catch {
+      toast.error(t("圖片讀取失敗，請換一張試試", "Could not read image"));
+    }
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 480, 0.78);
+      addPhotoUrl(dataUrl);
+      toast.success(t("照片已上傳", "Photo uploaded"));
+    } catch {
+      toast.error(t("圖片讀取失敗，請換一張試試", "Could not read image"));
+    }
+  };
+
+  const runVerification = () => {
+    setVerifyStep("checking");
+    window.setTimeout(() => {
+      setVerified(true);
+      setVerifyStep("done");
+      pushNotification({
+        type: "topic",
+        text: "🛡️ 你已通過真人手勢驗證，信任分數 +7！",
+        targetPath: "/profile",
+      });
+      toast.success(t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"));
+    }, 1200);
+  };
+
+  const handleVerifySelfie = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const url = await compressImageToDataUrl(file, 360, 0.78);
+      setVerifyPreview(url);
+      runVerification();
+    } catch {
+      toast.error(t("照片讀取失敗，請改用快速驗證", "Could not read photo, try quick demo verify"));
+    }
+  };
+
+  const activeMatchCount = matches.filter((m) => !blocked.includes(m.personId)).length;
+  const trustScore = verified ? Math.min(99, ME.trust + 7) : ME.trust;
+  const gesture = GESTURES[gestureIdx];
 
   return (
     <PhoneShell>
       <div className="relative h-full flex flex-col">
         <AppHeader title={t("我的", "Me")} />
         <div className="flex-1 overflow-y-auto px-5 pb-[88px] space-y-4">
-
           {/* 個人資訊 */}
           <div className="relative rounded-3xl bg-gradient-to-br from-primary/30 via-accent/20 to-rose/20 p-5 animate-slide-up">
-            <button onClick={() => setEditing(!editing)} className="absolute top-3 right-3 press text-xs px-3 py-1 rounded-full bg-white/15 backdrop-blur flex items-center gap-1">
-              {editing ? <><X className="h-3 w-3" /> {t("完成", "Done")}</> : <><Edit3 className="h-3 w-3" /> {t("編輯", "Edit")}</>}
+            <button
+              onClick={() => setEditing(!editing)}
+              className="absolute top-3 right-3 press text-xs px-3 py-1 rounded-full bg-white/15 backdrop-blur flex items-center gap-1"
+            >
+              {editing ? (
+                <>
+                  <X className="h-3 w-3" /> {t("完成", "Done")}
+                </>
+              ) : (
+                <>
+                  <Edit3 className="h-3 w-3" /> {t("編輯", "Edit")}
+                </>
+              )}
             </button>
             <div className="flex items-center gap-4">
-              <div className="relative h-20 w-20 rounded-full bg-gradient-warm grid place-items-center text-4xl">
-                💜
-                {editing && <button className="absolute bottom-0 right-0 h-7 w-7 rounded-full bg-primary grid place-items-center"><Camera className="h-3.5 w-3.5 text-white" /></button>}
+              <div className="relative h-20 w-20 rounded-full bg-gradient-warm grid place-items-center text-4xl overflow-visible shrink-0">
+                {avatarDataUrl ? (
+                  <img
+                    src={avatarDataUrl}
+                    alt={nickname || tx(ME.name)}
+                    className="h-20 w-20 rounded-full object-cover"
+                  />
+                ) : (
+                  <span>💜</span>
+                )}
+                <button
+                  type="button"
+                  aria-label={t("更換頭像", "Change avatar")}
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="press absolute bottom-0 right-0 h-7 w-7 rounded-full bg-primary grid place-items-center shadow-soft"
+                >
+                  <Camera className="h-3.5 w-3.5 text-white" />
+                </button>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarUpload}
+                  className="hidden"
+                />
               </div>
-              <div className="flex-1">
-                <p className="text-xl font-bold">{nickname || tx(ME.name)} <span className="text-base text-muted-foreground">· {ME.age}</span></p>
-                <p className="text-xs text-muted-foreground mt-0.5">{ME.mbti} · {t("信任", "Trust")} {ME.trust}</p>
+              <div className="flex-1 min-w-0">
+                <p className="text-xl font-bold truncate flex items-center gap-1.5">
+                  <span className="truncate">{nickname || tx(ME.name)}</span>
+                  {verified && <BadgeCheck className="h-5 w-5 text-sky-400 shrink-0" />}
+                  <span className="text-base text-muted-foreground">· {ME.age}</span>
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {ME.mbti} · {t("信任", "Trust")} {trustScore}
+                </p>
               </div>
               <WarmthRing value={ME.warmth} size={56} stroke={5} />
             </div>
             <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[11px]">
-              {[[t("配對", "Matches"), ME.matches], [t("回覆率", "Reply rate"), `${ME.replyRate}%`], [t("評分", "Rating"), ME.rating]].map(([k, v]) => (
+              {[
+                [t("配對", "Matches"), activeMatchCount],
+                [t("回覆率", "Reply rate"), `${ME.replyRate}%`],
+                [t("評分", "Rating"), ME.rating],
+              ].map(([k, v]) => (
                 <div key={k as string} className="rounded-xl bg-white/15 backdrop-blur py-2">
                   <p className="text-base font-bold">{v}</p>
                   <p className="text-white/70">{k}</p>
@@ -58,40 +220,97 @@ export default function Profile() {
             </div>
           </div>
 
+          {/* 真人驗證卡片 */}
+          <button
+            type="button"
+            onClick={() => {
+              setVerifyStep(verified ? "done" : "ready");
+              setShowVerify(true);
+            }}
+            className={`press w-full rounded-2xl p-3.5 flex items-center gap-3 text-left border transition ${
+              verified
+                ? "glass border-sky-400/40"
+                : "glass-strong border-primary/40 hover:border-primary"
+            }`}
+          >
+            <div
+              className={`h-10 w-10 rounded-xl grid place-items-center shrink-0 ${
+                verified ? "bg-sky-400/20 text-sky-400" : "bg-primary/20 text-primary-glow"
+              }`}
+            >
+              {verified ? <BadgeCheck className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold">
+                {verified ? t("✓ 已通過真人驗證", "✓ Identity Verified") : t("真人手勢驗證", "Get Verified")}
+              </p>
+              <p className="text-[11px] text-muted-foreground truncate">
+                {verified && verifiedAt
+                  ? `${t("驗證於", "Verified on")} ${new Date(verifiedAt).toLocaleDateString()}`
+                  : t("完成真人驗證 · 信任分 +7 並解鎖徽章", "Verify your selfie gesture · Trust +7 & badge")}
+              </p>
+            </div>
+            <span className="text-xs text-primary-glow">→</span>
+          </button>
+
           {/* 自介 + 標籤 */}
           <div className="rounded-2xl glass border border-border p-4 space-y-3">
             <div>
               <div className="flex items-center justify-between mb-1">
                 <p className="text-xs text-muted-foreground">{t("自我介紹", "About me")}</p>
-                <button onClick={() => setShowAI(true)} className="press text-[11px] px-2.5 py-1 rounded-full bg-primary/20 text-primary-glow border border-primary/30 flex items-center gap-1">
+                <button
+                  onClick={() => setShowAI(true)}
+                  className="press text-[11px] px-2.5 py-1 rounded-full bg-primary/20 text-primary-glow border border-primary/30 flex items-center gap-1"
+                >
                   <Sparkles className="h-3 w-3" /> {t("AI 幫我寫", "Write with AI")}
                 </button>
               </div>
               {editing ? (
-                <textarea value={bio} onChange={(e) => setBio(e.target.value)} className="w-full bg-input rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-primary/40" rows={3} />
+                <textarea
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  className="w-full bg-input rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-primary/40"
+                  rows={3}
+                />
               ) : (
-                <p className="text-sm">{tx(bio)}</p>
+                <p className="text-sm whitespace-pre-wrap">{tx(bio)}</p>
               )}
             </div>
             <div>
               <p className="text-xs text-muted-foreground mb-2">{t("喜好", "Interests")}</p>
               <div className="flex flex-wrap gap-1.5">
-                {tags.map((t) => (
-                  <span key={t} className="text-xs px-3 py-1 rounded-full bg-primary/15 text-primary-glow border border-primary/30 flex items-center gap-1">
-                    {tx(t)}
-                    {editing && <button onClick={() => removeTag(t)}><X className="h-3 w-3" /></button>}
+                {tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="text-xs px-3 py-1 rounded-full bg-primary/15 text-primary-glow border border-primary/30 flex items-center gap-1"
+                  >
+                    {tx(tag)}
+                    {editing && (
+                      <button onClick={() => removeTag(tag)}>
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
                   </span>
                 ))}
                 {editing && (
-                  <button onClick={() => setShowAdd(!showAdd)} className="press text-xs px-3 py-1 rounded-full border border-dashed border-primary/50 text-primary flex items-center gap-1">
+                  <button
+                    onClick={() => setShowAdd(!showAdd)}
+                    className="press text-xs px-3 py-1 rounded-full border border-dashed border-primary/50 text-primary flex items-center gap-1"
+                  >
                     <Plus className="h-3 w-3" /> {t("新增", "Add")}
                   </button>
                 )}
               </div>
               {showAdd && editing && (
                 <div className="mt-3 flex flex-wrap gap-1.5 animate-slide-down">
-                  {ALL_TAGS.filter((t) => !tags.includes(t)).map((t) => (
-                    <button key={t} onClick={() => addTag(t)} className="press text-xs px-2 py-1 rounded-full border border-border hover:border-primary">{t}</button>
+                  {ALL_TAGS.filter((tag) => !tags.includes(tag)).map((tag) => (
+                    <button
+                      key={tag}
+                      onClick={() => addTag(tag)}
+                      className="press text-xs px-2 py-1 rounded-full border border-border hover:border-primary"
+                    >
+                      {tx(tag)}
+                    </button>
                   ))}
                 </div>
               )}
@@ -100,23 +319,71 @@ export default function Profile() {
 
           {/* 照片 */}
           <div>
-            <p className="text-xs text-muted-foreground mb-2">{t("照片", "Photos")}</p>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs text-muted-foreground">{t("照片", "Photos")}</p>
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="press text-[11px] text-primary flex items-center gap-1"
+              >
+                <Plus className="h-3 w-3" /> {t("上傳照片", "Upload photo")}
+              </button>
+            </div>
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePhotoUpload}
+              className="hidden"
+            />
             <div className="grid grid-cols-3 gap-2">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <button key={i} className="aspect-square rounded-xl bg-gradient-to-br from-primary/30 to-accent/30 grid place-items-center text-2xl press hover-lift">
-                  {["🌸","🌙","☕️","📷","🎨","🍓"][i]}
-                </button>
-              ))}
+              {Array.from({ length: 6 }).map((_, i) => {
+                const uploaded = photoUrls[i];
+                return uploaded ? (
+                  <div key={i} className="relative aspect-square rounded-xl overflow-hidden group">
+                    <img src={uploaded} alt={`photo-${i + 1}`} className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      aria-label={t("刪除照片", "Delete photo")}
+                      onClick={() => removePhotoUrl(i)}
+                      className="press absolute top-1 right-1 h-6 w-6 rounded-full bg-black/60 text-white grid place-items-center"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="aspect-square rounded-xl bg-gradient-to-br from-primary/30 to-accent/30 grid place-items-center text-2xl press hover-lift"
+                  >
+                    {PLACEHOLDER_EMOJIS[i]}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* 會員卡片 */}
-          <Link to="/membership" className="press block rounded-3xl p-5 bg-gradient-to-r from-amber-400/30 via-primary/30 to-accent/30 border border-amber-300/40 animate-slide-up">
+          <Link
+            to="/membership"
+            className="press block rounded-3xl p-5 bg-gradient-to-r from-amber-400/30 via-primary/30 to-accent/30 border border-amber-300/40 animate-slide-up"
+          >
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-2xl bg-gradient-warm grid place-items-center"><Crown className="h-6 w-6 text-white" /></div>
+              <div className="h-12 w-12 rounded-2xl bg-gradient-warm grid place-items-center">
+                <Crown className="h-6 w-6 text-white" />
+              </div>
               <div className="flex-1">
-                <p className="font-bold">{ME.plan} · {t("升級解鎖更多", "Upgrade to unlock more")}</p>
-                <p className="text-[11px] text-muted-foreground">{t("無限滑動 · Boost · 看誰喜歡你", "Unlimited swipes · Boost · See who likes you")}</p>
+                <p className="font-bold">
+                  {plan} ·{" "}
+                  {plan === "Free"
+                    ? t("升級解鎖更多", "Upgrade to unlock more")
+                    : t("會員權益生效中", "Membership active")}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {t("無限滑動 · Boost · 看誰喜歡你", "Unlimited swipes · Boost · See who likes you")}
+                </p>
               </div>
               <span className="text-primary-glow">→</span>
             </div>
@@ -136,12 +403,199 @@ export default function Profile() {
 
           {/* 設定 */}
           <div className="rounded-2xl glass border border-border divide-y divide-border">
-            <button className="press w-full p-4 flex items-center gap-3 text-sm"><Settings className="h-4 w-4 text-muted-foreground" /> {t("設定與隱私", "Settings & privacy")}</button>
-            <button onClick={logout} className="press w-full p-4 flex items-center gap-3 text-sm text-rose"><LogOut className="h-4 w-4" /> {t("斷開錢包 / 登出", "Disconnect wallet / Log out")}</button>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="press w-full p-4 flex items-center gap-3 text-sm"
+            >
+              <Settings className="h-4 w-4 text-muted-foreground" /> {t("設定與隱私", "Settings & privacy")}
+            </button>
+            <button onClick={logout} className="press w-full p-4 flex items-center gap-3 text-sm text-rose">
+              <LogOut className="h-4 w-4" /> {t("斷開錢包 / 登出", "Disconnect wallet / Log out")}
+            </button>
           </div>
         </div>
         <TabBar />
-        <AIIntroSheet open={showAI} onClose={() => setShowAI(false)} nickname={nickname || ME.name} tags={tags} onApply={setBio} />
+        <AIIntroSheet
+          open={showAI}
+          onClose={() => setShowAI(false)}
+          nickname={nickname || ME.name}
+          tags={tags}
+          onApply={setBio}
+        />
+
+        {/* 真人驗證 Modal */}
+        {showVerify && (
+          <div
+            className="absolute inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-end"
+            onClick={() => setShowVerify(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full rounded-t-3xl bg-card border-t border-border p-5 space-y-4 animate-slide-up"
+            >
+              <div className="flex items-center justify-between">
+                <p className="font-bold flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-sky-400" /> {t("真人手勢驗證", "Selfie Gesture Verification")}
+                </p>
+                <button onClick={() => setShowVerify(false)} className="press">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {verifyStep === "done" ? (
+                <div className="text-center py-6 space-y-3 animate-pop-in">
+                  <BadgeCheck className="h-14 w-14 text-sky-400 mx-auto" />
+                  <h3 className="text-lg font-bold">{t("你已取得真人認證徽章！", "You are verified!")}</h3>
+                  <p className="text-xs text-muted-foreground">
+                    {t("其他使用者將在你的個人卡片看到藍色認證標記，配對信任度大幅提升。", "Your blue verification badge is now visible across PurCC.")}
+                  </p>
+                  <button
+                    onClick={() => setShowVerify(false)}
+                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold"
+                  >
+                    {t("完成", "Done")}
+                  </button>
+                </div>
+              ) : verifyStep === "checking" ? (
+                <div className="text-center py-10 space-y-3">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary mx-auto" />
+                  <p className="text-sm font-medium">{t("AI 正在比對手勢與五官輪廓…", "Verifying gesture & liveness…")}</p>
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-2xl glass border border-primary/30 p-4 text-center space-y-2">
+                    <div className="text-5xl">{gesture.emoji}</div>
+                    <p className="font-bold text-sm">{t(gesture.zh, gesture.en)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t("請上傳一張比出指定手勢的自拍（僅用於即時比對，不會公開顯示）", "Upload a quick selfie matching the gesture above (never shown publicly)")}
+                    </p>
+                    {verifyPreview && (
+                      <img src={verifyPreview} alt="selfie" className="mx-auto h-24 w-24 rounded-2xl object-cover mt-2" />
+                    )}
+                  </div>
+                  <input
+                    ref={verifyInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="user"
+                    onChange={handleVerifySelfie}
+                    className="hidden"
+                  />
+                  <button
+                    onClick={() => verifyInputRef.current?.click()}
+                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow flex items-center justify-center gap-2"
+                  >
+                    <Camera className="h-4 w-4" /> {t("上傳自拍進行驗證", "Upload Selfie to Verify")}
+                  </button>
+                  <button
+                    onClick={runVerification}
+                    className="press w-full py-2.5 rounded-2xl border border-border text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    {t("模擬快速驗證 (Demo)", "Quick Demo Verification")}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 設定與隱私抽屜 */}
+        {showSettings && (
+          <div
+            className="absolute inset-0 z-50 bg-background/70 backdrop-blur-sm flex items-end"
+            onClick={() => setShowSettings(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[85%] overflow-y-auto rounded-t-3xl bg-card border-t border-border p-5 space-y-5 animate-slide-up"
+            >
+              <div className="flex items-center justify-between">
+                <p className="font-bold flex items-center gap-2">
+                  <Settings className="h-4 w-4 text-primary" /> {t("設定與隱私", "Settings & privacy")}
+                </p>
+                <button onClick={() => setShowSettings(false)} className="press">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {[
+                  { key: "showCity" as const, label: t("顯示目前城市", "Show my city") },
+                  { key: "showOnline" as const, label: t("顯示在線狀態", "Show online status") },
+                  { key: "incognito" as const, label: t("隱身探索模式", "Incognito discovery") },
+                ].map(({ key, label }) => {
+                  const enabled = privacy[key];
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between rounded-2xl glass border border-border px-4 py-3"
+                    >
+                      <span className="text-sm">{label}</span>
+                      <button
+                        type="button"
+                        onClick={() => updatePrivacy({ [key]: !enabled })}
+                        className={`relative w-11 h-6 rounded-full transition press ${
+                          enabled ? "bg-gradient-primary" : "bg-muted"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                            enabled ? "left-[22px]" : "left-0.5"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                  <ShieldBan className="h-3.5 w-3.5" /> {t("封鎖名單", "Blocked users")} ({blocked.length})
+                </p>
+                {blocked.length === 0 ? (
+                  <p className="text-xs text-muted-foreground/80 rounded-2xl glass border border-border p-3">
+                    {t("目前沒有封鎖任何人", "No blocked users")}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {blocked.map((id) => {
+                      const p = PEOPLE.find((x) => x.id === id);
+                      return (
+                        <div
+                          key={id}
+                          className="flex items-center justify-between rounded-2xl glass border border-border px-4 py-2.5 text-sm"
+                        >
+                          <span>{tx(p?.name ?? id)}</span>
+                          <button
+                            onClick={() => {
+                              toggleBlock(id);
+                              toast.success(t("已解除封鎖", "Unblocked"));
+                            }}
+                            className="press text-xs px-3 py-1 rounded-full border border-primary/40 text-primary-glow"
+                          >
+                            {t("解除封鎖", "Unblock")}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                onClick={() => {
+                  resetDemoData();
+                  toast.success(t("Demo 互動資料已重置 ✨", "Demo data reset ✨"));
+                  setShowSettings(false);
+                }}
+                className="press w-full py-3 rounded-2xl border border-border text-sm flex items-center justify-center gap-2 hover:border-primary/50"
+              >
+                <RotateCcw className="h-4 w-4 text-primary" /> {t("重置 Demo 資料", "Reset demo data")}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </PhoneShell>
   );

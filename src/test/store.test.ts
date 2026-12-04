@@ -1,0 +1,145 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { useApp } from "@/lib/store";
+
+describe("PurCC useApp store", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useApp.getState().reset();
+  });
+
+  it("recordSwipe creates match, seeded message, notification, and updates preferenceWeights & dailySwipes", () => {
+    const beforeNotifs = useApp.getState().notifications.length;
+    const res = useApp.getState().recordSwipe("p5", "like", {
+      isBlind: true,
+      mode: "blind",
+      forceMatch: true,
+    });
+
+    expect(res.matched).toBe(true);
+    expect(res.match?.personId).toBe("p5");
+    expect(res.match?.isBlind).toBe(true);
+
+    const state = useApp.getState();
+    expect(state.swiped["p5"]).toBe("like");
+    expect(state.matches.some((m) => m.personId === "p5")).toBe(true);
+    expect((state.messagesByPerson["p5"] ?? []).length).toBeGreaterThan(0);
+    expect(state.notifications.length).toBe(beforeNotifs + 1);
+    expect(state.notifications[0].targetPath).toBe("/chat/p5");
+    expect(state.preferenceWeights.totalSwipes).toBe(1);
+    expect(state.preferenceWeights.likesCount).toBe(1);
+    expect(state.dailySwipes.count).toBe(1);
+  });
+
+  it("recordSwipe with pass does not create a match and undoSwipe reverts swipe", () => {
+    const res = useApp.getState().recordSwipe("p6", "pass");
+    expect(res.matched).toBe(false);
+    expect(useApp.getState().swiped["p6"]).toBe("pass");
+
+    useApp.getState().undoSwipe("p6");
+    expect(useApp.getState().swiped["p6"]).toBeUndefined();
+  });
+
+  it("addMessage, toggleLoveMessage, and markChatRead update messages and unread counts", () => {
+    useApp.getState().recordSwipe("p7", "super", {
+      isBlind: true,
+      mode: "blind",
+      forceMatch: true,
+    });
+
+    const msg = useApp.getState().addMessage("p7", { text: "Hello!", mine: true });
+    expect(useApp.getState().matches.find((m) => m.personId === "p7")?.blindMessagesCount).toBe(1);
+
+    useApp.getState().toggleLoveMessage("p7", msg.id);
+    const lovedMsg = useApp.getState().messagesByPerson["p7"]?.find((m) => m.id === msg.id);
+    expect(lovedMsg?.loved).toBe(true);
+
+    useApp.getState().addMessage("p7", { text: "Reply!", mine: false });
+    expect(useApp.getState().matches.find((m) => m.personId === "p7")?.unread).toBe(1);
+
+    useApp.getState().markChatRead("p7");
+    expect(useApp.getState().matches.find((m) => m.personId === "p7")?.unread).toBe(0);
+  });
+
+  it("extendMatch adds 24h once and unmatch removes the match", () => {
+    const initialMatch = useApp.getState().matches.find((m) => m.personId === "p0")!;
+    const first = useApp.getState().extendMatch("p0");
+    expect(first).toBe(true);
+    const updated = useApp.getState().matches.find((m) => m.personId === "p0")!;
+    expect(updated.extended).toBe(true);
+    expect(updated.expiresAt).toBeGreaterThan(initialMatch.expiresAt);
+
+    const second = useApp.getState().extendMatch("p0");
+    expect(second).toBe(false);
+
+    useApp.getState().unmatch("p0");
+    expect(useApp.getState().matches.some((m) => m.personId === "p0")).toBe(false);
+  });
+
+  it("toggleBlock, activateBoost, setBio, setPlan, and setSoulProfile update state", () => {
+    useApp.getState().toggleBlock("p1");
+    expect(useApp.getState().blocked).toContain("p1");
+    useApp.getState().toggleBlock("p1");
+    expect(useApp.getState().blocked).not.toContain("p1");
+
+    useApp.getState().activateBoost();
+    expect(useApp.getState().boostUntil).toBeGreaterThan(Date.now());
+
+    useApp.getState().setBio("New custom bio");
+    expect(useApp.getState().bio).toBe("New custom bio");
+
+    useApp.getState().setPlan("Premium", 1893456000);
+    expect(useApp.getState().plan).toBe("Premium");
+    expect(useApp.getState().planExpiresAt).toBe(1893456000);
+
+    useApp.getState().setSoulProfile({ personality: "活潑好奇" });
+    expect(useApp.getState().soulProfile.personality).toBe("活潑好奇");
+  });
+
+  it("agentGreetPerson, acceptAdmirer, addPost, toggleLikePost, and addCommentToPost persist", () => {
+    useApp.getState().agentGreetPerson("p10", "嗨！我是 DELULU 幫主人來打招呼 💜");
+    expect(useApp.getState().agentGreetedIds).toContain("p10");
+    expect(useApp.getState().matches.some((m) => m.personId === "p10")).toBe(true);
+    expect(useApp.getState().messagesByPerson["p10"]?.[0]?.text).toContain("DELULU");
+
+    const admirerRes = useApp.getState().acceptAdmirer("p4");
+    expect(admirerRes.matched).toBe(true);
+    expect(useApp.getState().admirerIds).not.toContain("p4");
+    expect(useApp.getState().matches.some((m) => m.personId === "p4")).toBe(true);
+
+    const beforePosts = useApp.getState().posts.length;
+    useApp.getState().addPost({ text: "手沖一杯拿鐵 ☕️", activityTag: "喝咖啡" });
+    const post = useApp.getState().posts[0];
+    expect(useApp.getState().posts.length).toBe(beforePosts + 1);
+    expect(post.activityTag).toBe("喝咖啡");
+
+    useApp.getState().toggleLikePost(post.id);
+    expect(useApp.getState().posts[0].liked).toBe(true);
+    expect(useApp.getState().posts[0].likes).toBe(1);
+
+    useApp.getState().addCommentToPost(post.id, "看起來好好喝！");
+    expect(useApp.getState().posts[0].commentsList).toHaveLength(1);
+    expect(useApp.getState().posts[0].commentsList[0].text).toBe("看起來好好喝！");
+  });
+
+  it("resetDemoData restores seeded interactions while keeping user profile", () => {
+    useApp.getState().setStage("app");
+    useApp.getState().setNickname("PurCCer");
+    useApp.getState().setBio("Keep my bio");
+    useApp.getState().toggleBlock("p2");
+    useApp.getState().recordSwipe("p8", "pass");
+    useApp.getState().activateBoost();
+
+    useApp.getState().resetDemoData();
+
+    const state = useApp.getState();
+    expect(state.stage).toBe("app");
+    expect(state.nickname).toBe("PurCCer");
+    expect(state.bio).toBe("Keep my bio");
+    expect(state.blocked).toEqual([]);
+    expect(state.swiped).toEqual({});
+    expect(state.boostUntil).toBeNull();
+    expect(state.matches.length).toBe(4);
+    expect(state.preferenceWeights.totalSwipes).toBe(0);
+    expect(state.dailySwipes.count).toBe(0);
+  });
+});

@@ -11,11 +11,11 @@ import { toast } from "sonner";
 
 const plans = [
   {
-    key: "basic" as const, tier: 1 as 1, name: "Basic", color: "from-sky-400 to-primary",
+    key: "basic" as const, tier: 1 as const, name: "Basic", color: "from-sky-400 to-primary",
     feats: ["每日滑動 50 次", "Super Like 3/天", "Boost 1/月", "查看 5 個喜歡你"],
   },
   {
-    key: "premium" as const, tier: 2 as 2, name: "Premium", color: "from-amber-300 via-primary to-accent",
+    key: "premium" as const, tier: 2 as const, name: "Premium", color: "from-amber-300 via-primary to-accent",
     feats: ["無限滑動 + 已讀回執", "Super Like 10/天 · Boost 1/週", "查看全部喜歡你", "語音破冰 · MBTI 篩選 · Passport"],
   },
 ];
@@ -26,15 +26,17 @@ const PREFERRED_CHAINS = [1, 8453, 42161, 10, 137, 11155111];
 type Step = "select" | "checkout" | "paying" | "done";
 
 export default function Membership() {
-  const { wallet } = useApp();
+  const { wallet, plan, planExpiresAt, setPlan, pushNotification } = useApp();
   const [step, setStep] = useState<Step>("select");
   const [planKey, setPlanKey] = useState<"basic" | "premium">("premium");
   const [yearly, setYearly] = useState(false);
   const [chainId, setChainId] = useState<number | null>(null);
   const [price, setPrice] = useState<bigint>(0n);
   const [txHash, setTxHash] = useState<string>("");
-  const [myTier, setMyTier] = useState<Tier>(0);
-  const [myExpires, setMyExpires] = useState(0);
+  const [myTier, setMyTier] = useState<Tier>(() =>
+    plan === "Premium" ? 2 : plan === "Basic" ? 1 : 0,
+  );
+  const [myExpires, setMyExpires] = useState(() => planExpiresAt ?? 0);
 
   const sel = plans.find((p) => p.key === planKey)!;
   const chain = chainId ? SUPPORTED_CHAINS[chainId] : null;
@@ -76,6 +78,12 @@ export default function Membership() {
       if (cancelled) return;
       setMyTier(ev.tier);
       setMyExpires(ev.newExpiresAt);
+      setPlan(TIER_NAME[ev.tier], ev.newExpiresAt);
+      pushNotification({
+        type: "topic",
+        text: `👑 已升級為 ${TIER_NAME[ev.tier]} 會員！`,
+        targetPath: "/profile",
+      });
       if (ev.txHash) setTxHash(ev.txHash);
       setStep("done");
       toast.success(
@@ -89,16 +97,23 @@ export default function Membership() {
       cancelled = true;
       off?.();
     };
-  }, [wallet?.address, contractAddr, chainId]);
+  }, [wallet?.address, contractAddr, chainId, setPlan, pushNotification]);
 
   const onPay = async () => {
     // 沒錢包或合約尚未部署 → 走 demo 模式（面試展示用）
     if (!hasWallet() || !contractAddr) {
       setStep("paying");
       setTimeout(() => {
+        const exp = Math.floor(Date.now() / 1000) + (yearly ? 365 : 30) * 86400;
         setTxHash("0xDEMO" + Math.random().toString(16).slice(2, 10));
         setMyTier(sel.tier as Tier);
-        setMyExpires(Math.floor(Date.now() / 1000) + (yearly ? 365 : 30) * 86400);
+        setMyExpires(exp);
+        setPlan(sel.name as "Basic" | "Premium", exp);
+        pushNotification({
+          type: "topic",
+          text: `👑 (Demo) 已升級為 ${sel.name} 會員！`,
+          targetPath: "/profile",
+        });
         setStep("done");
         toast.success(`(Demo) 已升級到 ${sel.name}`);
       }, 2200);
@@ -110,10 +125,20 @@ export default function Membership() {
       const tx = await subscribe(sel.tier, { yearly });
       setTxHash(tx.hash);
       await tx.wait();
+      const exp = Math.floor(Date.now() / 1000) + (yearly ? 365 : 30) * 86400;
+      setMyTier(sel.tier as Tier);
+      setMyExpires(exp);
+      setPlan(sel.name as "Basic" | "Premium", exp);
+      pushNotification({
+        type: "topic",
+        text: `👑 已升級為 ${sel.name} 會員！`,
+        targetPath: "/profile",
+      });
       setStep("done");
       toast.success("付款成功！");
-    } catch (e: any) {
-      toast.error(e?.shortMessage || e?.message || "交易失敗");
+    } catch (e: unknown) {
+      const err = e as { shortMessage?: string; message?: string };
+      toast.error(err?.shortMessage || err?.message || "交易失敗");
       setStep("checkout");
     }
   };
