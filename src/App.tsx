@@ -17,6 +17,7 @@ import Profile from "./pages/Profile";
 import Membership from "./pages/Membership";
 import Notifications from "./pages/Notifications";
 import { RequireStage } from "./components/RequireStage";
+import { CloudSyncProvider } from "./components/CloudSyncProvider";
 
 const queryClient = new QueryClient();
 const Router = import.meta.env.BASE_URL !== "/" ? HashRouter : BrowserRouter;
@@ -27,6 +28,7 @@ const App = () => (
       <Toaster />
       <Sonner />
       <Router>
+        <CloudSyncProvider />
         <Routes>
           <Route path="/" element={<Index />} />
           <Route path="/login" element={<WalletLogin />} />

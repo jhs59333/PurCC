@@ -6,7 +6,8 @@ import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
 import { ALL_TAGS, CITIES, ME, PEOPLE, type Person } from "@/lib/mock";
-import { useApp } from "@/lib/store";
+import { mergePeople, useApp } from "@/lib/store";
+import { fetchCloudMatchesAndMessages, recordCloudSwipe } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
 import {
@@ -77,9 +78,13 @@ export default function Discover() {
   const nav = useNavigate();
 
   const {
+    authMode,
+    cloudUserId,
+    cloudPeople,
     tags: myTags,
     blocked,
     swiped,
+    matches,
     boostUntil,
     quizAnswers,
     quizPersona,
@@ -93,12 +98,15 @@ export default function Discover() {
     pushNotification,
     setQuizResult,
     clearQuiz,
+    hydrateFromCloud,
   } = useApp();
 
+  const allPeople = useMemo(() => mergePeople(cloudPeople), [cloudPeople]);
   const effectiveTags = myTags.length ? myTags : ME.tags;
   const [history, setHistory] = useState<Person[]>([]);
+  const [pinnedTopId, setPinnedTopId] = useState<string | null>(null);
   const [drag, setDrag] = useState({ x: 0, y: 0, dragging: false });
-  const [match, setMatch] = useState<Person | null>(null);
+  const [match, setMatch] = useState<{ person: Person; isBlind: boolean } | null>(null);
   const [mode, setMode] = useState<Mode>("normal");
   const [city, setCity] = useState("台北");
   const [draftAnswers, setDraftAnswers] = useState<number[]>(() =>
@@ -147,16 +155,17 @@ export default function Discover() {
   const resonanceMap = useMemo(() => {
     const map: Record<string, number> = {};
     if (quizAnswers.length === 3) {
-      for (const p of PEOPLE) {
+      for (const p of allPeople) {
         map[p.id] = computeResonance(p, quizAnswers);
       }
     }
     return map;
-  }, [quizAnswers]);
+  }, [quizAnswers, allPeople]);
 
   const rankedItems = useMemo(() => {
-    const available = PEOPLE.filter((p) => {
+    const available = allPeople.filter((p) => {
       if (blocked.includes(p.id) || swiped[p.id]) return false;
+      if (mode === "blind" && matches.some((m) => m.personId === p.id)) return false;
       if (verifiedOnly && !p.verified) return false;
       if (filterTag && !p.tags.includes(filterTag)) return false;
       if (plan === "Premium" && filterMbti && p.mbti !== filterMbti) return false;
@@ -172,24 +181,38 @@ export default function Discover() {
       }),
     }));
 
+    let sorted: typeof available;
     if (mode === "passport") {
-      return [...available].sort((a, b) => {
+      sorted = [...available].sort((a, b) => {
         const aLocal = a.person.city === city ? 1 : 0;
         const bLocal = b.person.city === city ? 1 : 0;
         if (bLocal !== aLocal) return bLocal - aLocal;
         return b.breakdown.score - a.breakdown.score;
       });
-    }
-    if (prioritizeQuiz && quizAnswers.length === 3) {
-      return [...available].sort((a, b) => {
+    } else if (prioritizeQuiz && quizAnswers.length === 3) {
+      sorted = [...available].sort((a, b) => {
         const rDiff = (resonanceMap[b.person.id] ?? 0) - (resonanceMap[a.person.id] ?? 0);
         return rDiff !== 0 ? rDiff : b.breakdown.score - a.breakdown.score;
       });
+    } else {
+      sorted = [...available].sort((a, b) => b.breakdown.score - a.breakdown.score);
     }
-    return [...available].sort((a, b) => b.breakdown.score - a.breakdown.score);
+
+    if (pinnedTopId) {
+      const idx = sorted.findIndex((item) => item.person.id === pinnedTopId);
+      if (idx > 0) {
+        const [pinned] = sorted.splice(idx, 1);
+        sorted.unshift(pinned);
+      }
+    }
+
+    return sorted;
   }, [
+    allPeople,
     blocked,
     swiped,
+    matches,
+    pinnedTopId,
     verifiedOnly,
     filterTag,
     filterMbti,
@@ -236,13 +259,36 @@ export default function Discover() {
       toast(t("今日免費滑卡額度已用完，升級方案可享更多額度 ✨", "Daily swipe limit reached — upgrade for more ✨"));
     }
     const currentTop = top;
+    const isBlindSwipe = mode === "blind";
+    setPinnedTopId(null);
     setFlying({ dir: kind === "pass" ? -1 : 1, up: kind === "super" });
-    flyTimerRef.current = window.setTimeout(() => {
-      const res = recordSwipe(currentTop.id, kind, {
-        isBlind: mode === "blind",
-        mode,
-      });
-      if (res.matched) setMatch(currentTop);
+    flyTimerRef.current = window.setTimeout(async () => {
+      const isCloudTarget = authMode === "supabase" && !!cloudUserId && !currentTop.id.startsWith("p");
+      if (isCloudTarget && cloudUserId) {
+        recordSwipe(currentTop.id, kind, {
+          isBlind: isBlindSwipe,
+          mode,
+          forceMatch: false,
+        });
+        await recordCloudSwipe(cloudUserId, currentTop.id, kind, mode);
+        if (kind !== "pass") {
+          const bundle = await fetchCloudMatchesAndMessages(cloudUserId);
+          hydrateFromCloud({
+            matches: bundle.matches,
+            matchIdByPerson: bundle.matchIdByPerson,
+            messagesByPerson: bundle.messagesByPerson,
+          });
+          if (bundle.matchIdByPerson[currentTop.id]) {
+            setMatch({ person: currentTop, isBlind: isBlindSwipe });
+          }
+        }
+      } else {
+        const res = recordSwipe(currentTop.id, kind, {
+          isBlind: isBlindSwipe,
+          mode,
+        });
+        if (res.matched) setMatch({ person: currentTop, isBlind: isBlindSwipe });
+      }
       setHistory((h) => [currentTop, ...h].slice(0, 8));
       setDrag({ x: 0, y: 0, dragging: false });
       setFlying(null);
@@ -272,12 +318,14 @@ export default function Discover() {
     if (!history.length || flying) return;
     const [last, ...rest] = history;
     undoSwipe(last.id);
+    setPinnedTopId(last.id);
     setHistory(rest);
     toast(t(`已收回對 ${last.name} 的操作`, `Undid swipe on ${tx(last.name)}`));
   };
 
   const reload = () => {
     resetSwipes();
+    setPinnedTopId(null);
     setVerifiedOnly(false);
     setFilterTag(null);
     setFilterMbti(null);
@@ -291,8 +339,8 @@ export default function Discover() {
     toast.success(t("⚡ Boost 已啟動！曝光度提升 3 倍", "⚡ Boost activated! 3x visibility for 30 min"));
     if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
     boostTimerRef.current = window.setTimeout(() => {
-      const candidates = PEOPLE.filter((p) => !blocked.includes(p.id));
-      const admirer = candidates[Math.floor(Math.random() * candidates.length)] ?? PEOPLE[0];
+      const candidates = allPeople.filter((p) => !blocked.includes(p.id));
+      const admirer = candidates[Math.floor(Math.random() * candidates.length)] ?? allPeople[0] ?? PEOPLE[0];
       if (!admirer) return;
       pushNotification({
         type: "super",
@@ -340,8 +388,8 @@ export default function Discover() {
         <AppHeader title={t("探索", "Discover")} />
 
         {/* 模式切換 + 篩選鈕 */}
-        <div className="px-5 pb-2 flex items-center gap-2">
-          <div className="flex-1 flex gap-2 overflow-x-auto no-scrollbar">
+        <div className="px-4 pb-2 flex items-center gap-1.5">
+          <div className="flex-1 flex gap-1.5 overflow-x-auto no-scrollbar">
             {[
               { k: "normal", label: tx("一般"), icon: Heart },
               { k: "blind", label: "Blind Date", icon: EyeOff },
@@ -351,11 +399,11 @@ export default function Discover() {
               <button
                 key={k}
                 onClick={() => switchMode(k as Mode)}
-                className={`ripple press shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border transition ${
+                className={`ripple press shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] border transition ${
                   mode === k ? "bg-gradient-primary text-primary-foreground border-transparent shadow-glow" : "border-border text-muted-foreground"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" /> {label}
+                <Icon className="h-3 w-3" /> {label}
               </button>
             ))}
           </div>
@@ -433,7 +481,7 @@ export default function Discover() {
         )}
 
         {/* 卡片堆 */}
-        <div className="relative flex-1 mx-5 mt-1 mb-2" style={{ perspective: "1200px" }}>
+        <div className={`relative flex-1 mx-5 mt-1 ${mode === "quiz" ? "mb-[86px]" : "mb-2"}`} style={{ perspective: "1200px" }}>
           {!top && mode !== "quiz" && (
             <div className="h-full grid place-items-center text-center animate-pop-in">
               <div>
@@ -663,34 +711,37 @@ export default function Discover() {
         </div>
 
         {/* 5 個操作鈕 */}
-        <div className="px-5 pb-[88px] flex items-center justify-between">
-          {[
-            { kind: "undo", icon: RotateCcw, color: "text-amber-400", onClick: undo, disabled: history.length === 0 },
-            { kind: "pass", icon: X, color: "text-rose", onClick: () => handleAction("pass"), disabled: !top || mode === "quiz" },
-            { kind: "super", icon: Star, color: "text-sky-400", onClick: () => handleAction("super"), big: true, disabled: !top || mode === "quiz" },
-            { kind: "like", icon: Heart, color: "text-success", onClick: () => handleAction("like"), disabled: !top || mode === "quiz" },
-            { kind: "boost", icon: Zap, color: boostActive ? "text-amber-300" : "text-purple-300", onClick: handleBoost, active: boostActive },
-          ].map(({ kind, icon: Icon, color, onClick, big, disabled, active }) => (
-            <button
-              key={kind}
-              onClick={onClick}
-              disabled={disabled}
-              className={`ripple press grid place-items-center rounded-full glass-strong border transition group disabled:opacity-40 ${
-                active ? "border-primary shadow-glow" : "border-primary/20 hover:border-primary/60"
-              } ${big ? "h-16 w-16" : "h-14 w-14"}`}
-            >
-              <Icon className={`${color} ${big ? "h-7 w-7" : "h-6 w-6"} transition-transform group-hover:scale-125 group-hover:rotate-12`} />
-            </button>
-          ))}
-        </div>
+        {mode !== "quiz" && (
+          <div className="px-5 pb-[88px] flex items-center justify-between">
+            {[
+              { kind: "undo", icon: RotateCcw, color: "text-amber-400", onClick: undo, disabled: history.length === 0 },
+              { kind: "pass", icon: X, color: "text-rose", onClick: () => handleAction("pass"), disabled: !top },
+              { kind: "super", icon: Star, color: "text-sky-400", onClick: () => handleAction("super"), big: true, disabled: !top },
+              { kind: "like", icon: Heart, color: "text-success", onClick: () => handleAction("like"), disabled: !top },
+              { kind: "boost", icon: Zap, color: boostActive ? "text-amber-300" : "text-purple-300", onClick: handleBoost, active: boostActive },
+            ].map(({ kind, icon: Icon, color, onClick, big, disabled, active }) => (
+              <button
+                key={kind}
+                onClick={onClick}
+                disabled={disabled}
+                className={`ripple press grid place-items-center rounded-full glass-strong border transition group disabled:opacity-40 ${
+                  active ? "border-primary shadow-glow" : "border-primary/20 hover:border-primary/60"
+                } ${big ? "h-16 w-16" : "h-14 w-14"}`}
+              >
+                <Icon className={`${color} ${big ? "h-7 w-7" : "h-6 w-6"} transition-transform group-hover:scale-125 group-hover:rotate-12`} />
+              </button>
+            ))}
+          </div>
+        )}
 
         <TuningPanel tuning={tuning} onChange={update} onReset={reset} />
         {match && (
           <MatchModal
-            person={match}
+            person={match.person}
+            isBlind={match.isBlind}
             onClose={() => setMatch(null)}
             onChat={() => {
-              const id = match.id;
+              const id = match.person.id;
               setMatch(null);
               nav(`/chat/${id}`);
             }}
@@ -909,8 +960,19 @@ function QuizCard({
   );
 }
 
-function MatchModal({ person, onClose, onChat }: { person: Person; onClose: () => void; onChat: () => void }) {
+function MatchModal({
+  person,
+  isBlind,
+  onClose,
+  onChat,
+}: {
+  person: Person;
+  isBlind?: boolean;
+  onClose: () => void;
+  onChat: () => void;
+}) {
   const tx = useTx();
+  const t = useT();
   return (
     <div className="absolute inset-0 z-40 grid place-items-center bg-black/60 backdrop-blur-sm animate-pop-in" onClick={onClose}>
       {Array.from({ length: 28 }).map((_, i) => (
@@ -926,22 +988,30 @@ function MatchModal({ person, onClose, onChat }: { person: Person; onClose: () =
         />
       ))}
       <div className="relative w-[85%] glass-strong rounded-3xl p-7 text-center shadow-card" onClick={(e) => e.stopPropagation()}>
-        <div className="text-6xl animate-heart-beat">💜</div>
+        <div className="text-6xl animate-heart-beat">{isBlind ? "🎭" : "💜"}</div>
         <h2 className="mt-3 text-2xl font-black text-gradient">{tx("配對成功！")}</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          {tx("你和")} {tx(person.name)} {tx("互相喜歡了")}
+          {isBlind
+            ? t("盲聊配對成功！傳 5 則訊息解鎖真實樣貌", "Matched in Blind Date! Send 5 messages to reveal")
+            : `${tx("你和")} ${tx(person.name)} ${tx("互相喜歡了")}`}
         </p>
         <div className="mt-4 flex justify-center gap-3 text-4xl">
-          <span>{person.avatar}</span>
+          <span>{isBlind ? "🎭" : person.avatar}</span>
           <span className="self-center text-primary">💞</span>
           <span>🫶</span>
         </div>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-          {person.tags.slice(0, 3).map((tag) => (
-            <span key={tag} className="text-[11px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow">
-              {tx(tag)}
+          {isBlind ? (
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-primary/20 text-primary-glow">
+              🎭 Blind Date · {tx("神秘人")}
             </span>
-          ))}
+          ) : (
+            person.tags.slice(0, 3).map((tag) => (
+              <span key={tag} className="text-[11px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow">
+                {tx(tag)}
+              </span>
+            ))
+          )}
         </div>
         <div className="mt-6 space-y-2">
           <button onClick={onChat} className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow">

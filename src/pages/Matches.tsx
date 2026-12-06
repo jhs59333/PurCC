@@ -5,8 +5,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { PEOPLE } from "@/lib/mock";
-import { useApp } from "@/lib/store";
+import { mergePeople, useApp } from "@/lib/store";
+import { ensureCloudMatch, recordCloudSwipe } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
 import { BadgeCheck, Clock, Compass, Crown, Heart, Lock, X } from "lucide-react";
@@ -18,6 +18,9 @@ export default function Matches() {
   const nav = useNavigate();
 
   const {
+    authMode,
+    cloudUserId,
+    cloudPeople,
     matches,
     messagesByPerson,
     blocked,
@@ -26,15 +29,17 @@ export default function Matches() {
     plan,
     acceptAdmirer,
     dismissAdmirer,
+    setMatchId,
   } = useApp();
 
+  const allPeople = mergePeople(cloudPeople);
   const [tab, setTab] = useState<"chats" | "likes">("chats");
   const now = Date.now();
 
   const visibleMatches = matches
     .filter((m) => !blocked.includes(m.personId))
     .map((m) => {
-      const person = PEOPLE.find((p) => p.id === m.personId);
+      const person = allPeople.find((p) => p.id === m.personId);
       const msgs = messagesByPerson[m.personId] ?? [];
       const lastMsg = msgs[msgs.length - 1];
       const latestAt = lastMsg?.createdAt ?? m.matchedAt;
@@ -47,7 +52,7 @@ export default function Matches() {
 
   const visibleAdmirers = admirerIds
     .filter((id) => !blocked.includes(id) && !matches.some((m) => m.personId === id))
-    .map((id) => PEOPLE.find((p) => p.id === id))
+    .map((id) => allPeople.find((p) => p.id === id))
     .filter((p): p is NonNullable<typeof p> => !!p);
 
   const revealLimit = plan === "Premium" ? Infinity : plan === "Basic" ? 5 : 0;
@@ -153,15 +158,25 @@ export default function Matches() {
                       {unlocked && (
                         <div className="p-2 flex gap-1.5">
                           <button
-                            onClick={() => dismissAdmirer(p.id)}
+                            onClick={() => {
+                              dismissAdmirer(p.id);
+                              if (authMode === "supabase" && cloudUserId && !p.id.startsWith("p")) {
+                                recordCloudSwipe(cloudUserId, p.id, "pass", "normal").catch(() => {});
+                              }
+                            }}
                             aria-label={t("略過", "Pass")}
                             className="press h-9 w-9 rounded-xl border border-border grid place-items-center text-rose hover:bg-rose/10"
                           >
                             <X className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() => {
+                            onClick={async () => {
                               acceptAdmirer(p.id);
+                              if (authMode === "supabase" && cloudUserId && !p.id.startsWith("p")) {
+                                await recordCloudSwipe(cloudUserId, p.id, "like", "normal");
+                                const mId = await ensureCloudMatch(cloudUserId, p.id);
+                                if (mId) setMatchId(p.id, mId);
+                              }
                               toast.success(t(`💞 已與 ${p.name} 配對成功！`, `💞 Matched with ${tx(p.name)}!`));
                               nav(`/chat/${p.id}`);
                             }}

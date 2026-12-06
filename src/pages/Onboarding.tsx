@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "@/lib/store";
 import { compressImageToDataUrl } from "@/lib/imageUpload";
+import { uploadMediaToStorage, upsertCloudProfile } from "@/lib/backend";
 import { PhoneShell } from "@/components/PhoneShell";
 import { ALL_TAGS } from "@/lib/mock";
 import { ArrowRight, Plus } from "lucide-react";
@@ -10,6 +11,8 @@ import { toast } from "sonner";
 export default function Onboarding() {
   const nav = useNavigate();
   const {
+    authMode,
+    cloudUserId,
     nickname,
     setNickname,
     tags,
@@ -23,8 +26,16 @@ export default function Onboarding() {
   const [error, setError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const finish = () => {
+  const finish = async () => {
     setStage("app");
+    if (authMode === "supabase" && cloudUserId) {
+      await upsertCloudProfile(cloudUserId, {
+        nickname: nickname.trim() || "PurCCer",
+        tags,
+        photo_urls: photoUrls,
+        avatar_url: photoUrls[0] ?? null,
+      });
+    }
     nav("/discover");
   };
 
@@ -54,8 +65,15 @@ export default function Onboarding() {
     e.target.value = "";
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file, 480, 0.78);
-      addPhotoUrl(dataUrl);
+      let url: string | null = null;
+      if (authMode === "supabase" && cloudUserId) {
+        const ext = file.name.split(".").pop() || "jpg";
+        url = await uploadMediaToStorage("photos", cloudUserId, file, ext);
+      }
+      if (!url) {
+        url = await compressImageToDataUrl(file, 480, 0.78);
+      }
+      addPhotoUrl(url);
       setPhotos(Math.min(4, photoUrls.length + 1));
     } catch {
       toast.error("圖片讀取失敗，請換一張試試");

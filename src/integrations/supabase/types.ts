@@ -10,11 +10,377 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.18"
+    PostgrestVersion: "17.1"
   }
   public: {
     Tables: {
-      [_ in never]: never
+      blocks: {
+        Row: {
+          blocked_id: string
+          blocker_id: string
+          created_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          blocked_id: string
+          blocker_id: string
+          created_at?: string
+        }
+        Update: {
+          blocked_id?: string
+          blocker_id?: string
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "blocks_blocked_id_fkey"
+            columns: ["blocked_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "blocks_blocker_id_fkey"
+            columns: ["blocker_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      matches: {
+        Row: {
+          blind_messages_count: number
+          created_at: string
+          expires_at: string
+          extended: boolean
+          id: string
+          is_blind: boolean
+          mode: string
+          user_a: string
+          user_b: string
+        }
+        ComputedFields: never
+        Insert: {
+          blind_messages_count?: number
+          created_at?: string
+          expires_at?: string
+          extended?: boolean
+          id?: string
+          is_blind?: boolean
+          mode?: string
+          user_a: string
+          user_b: string
+        }
+        Update: {
+          blind_messages_count?: number
+          created_at?: string
+          expires_at?: string
+          extended?: boolean
+          id?: string
+          is_blind?: boolean
+          mode?: string
+          user_a?: string
+          user_b?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "matches_user_a_fkey"
+            columns: ["user_a"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "matches_user_b_fkey"
+            columns: ["user_b"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      messages: {
+        Row: {
+          audio_sec: number | null
+          audio_url: string | null
+          content: string
+          created_at: string
+          id: string
+          loved: boolean
+          match_id: string
+          post_quote: Json | null
+          read_at: string | null
+          sender_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          audio_sec?: number | null
+          audio_url?: string | null
+          content: string
+          created_at?: string
+          id?: string
+          loved?: boolean
+          match_id: string
+          post_quote?: Json | null
+          read_at?: string | null
+          sender_id: string
+        }
+        Update: {
+          audio_sec?: number | null
+          audio_url?: string | null
+          content?: string
+          created_at?: string
+          id?: string
+          loved?: boolean
+          match_id?: string
+          post_quote?: Json | null
+          read_at?: string | null
+          sender_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "messages_match_id_fkey"
+            columns: ["match_id"]
+            isOneToOne: false
+            referencedRelation: "matches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "messages_sender_id_fkey"
+            columns: ["sender_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      post_comments: {
+        Row: {
+          author_id: string
+          created_at: string
+          id: string
+          post_id: string
+          text: string
+        }
+        ComputedFields: never
+        Insert: {
+          author_id: string
+          created_at?: string
+          id?: string
+          post_id: string
+          text: string
+        }
+        Update: {
+          author_id?: string
+          created_at?: string
+          id?: string
+          post_id?: string
+          text?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "post_comments_author_id_fkey"
+            columns: ["author_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "post_comments_post_id_fkey"
+            columns: ["post_id"]
+            isOneToOne: false
+            referencedRelation: "posts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      post_likes: {
+        Row: {
+          created_at: string
+          post_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          post_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          post_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "post_likes_post_id_fkey"
+            columns: ["post_id"]
+            isOneToOne: false
+            referencedRelation: "posts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "post_likes_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      posts: {
+        Row: {
+          activity_tag: string | null
+          author_id: string
+          created_at: string
+          id: string
+          image_url: string | null
+          text: string
+        }
+        ComputedFields: never
+        Insert: {
+          activity_tag?: string | null
+          author_id: string
+          created_at?: string
+          id?: string
+          image_url?: string | null
+          text: string
+        }
+        Update: {
+          activity_tag?: string | null
+          author_id?: string
+          created_at?: string
+          id?: string
+          image_url?: string | null
+          text?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "posts_author_id_fkey"
+            columns: ["author_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      profiles: {
+        Row: {
+          age: number
+          avatar_url: string | null
+          bio: string
+          city: string
+          created_at: string
+          id: string
+          mbti: string
+          nickname: string
+          photo_urls: string[]
+          plan: string
+          plan_expires_at: string | null
+          privacy: NonNullable<Json>
+          prompt_a: string
+          prompt_q: string
+          soul_profile: NonNullable<Json>
+          tags: string[]
+          trust: number
+          updated_at: string
+          verified: boolean
+          verified_at: string | null
+          wallet_address: string | null
+          warmth: number
+        }
+        ComputedFields: never
+        Insert: {
+          age?: number
+          avatar_url?: string | null
+          bio?: string
+          city?: string
+          created_at?: string
+          id: string
+          mbti?: string
+          nickname?: string
+          photo_urls?: string[]
+          plan?: string
+          plan_expires_at?: string | null
+          privacy?: NonNullable<Json>
+          prompt_a?: string
+          prompt_q?: string
+          soul_profile?: NonNullable<Json>
+          tags?: string[]
+          trust?: number
+          updated_at?: string
+          verified?: boolean
+          verified_at?: string | null
+          wallet_address?: string | null
+          warmth?: number
+        }
+        Update: {
+          age?: number
+          avatar_url?: string | null
+          bio?: string
+          city?: string
+          created_at?: string
+          id?: string
+          mbti?: string
+          nickname?: string
+          photo_urls?: string[]
+          plan?: string
+          plan_expires_at?: string | null
+          privacy?: NonNullable<Json>
+          prompt_a?: string
+          prompt_q?: string
+          soul_profile?: NonNullable<Json>
+          tags?: string[]
+          trust?: number
+          updated_at?: string
+          verified?: boolean
+          verified_at?: string | null
+          wallet_address?: string | null
+          warmth?: number
+        }
+        Relationships: []
+      }
+      swipes: {
+        Row: {
+          created_at: string
+          kind: string
+          mode: string
+          swiper_id: string
+          target_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          kind: string
+          mode?: string
+          swiper_id: string
+          target_id: string
+        }
+        Update: {
+          created_at?: string
+          kind?: string
+          mode?: string
+          swiper_id?: string
+          target_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "swipes_swiper_id_fkey"
+            columns: ["swiper_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "swipes_target_id_fkey"
+            columns: ["target_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never

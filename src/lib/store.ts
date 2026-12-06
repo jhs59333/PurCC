@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { ME, PEOPLE, POSTS } from "@/lib/mock";
+import { ME, PEOPLE, POSTS, type Person } from "@/lib/mock";
 import {
   DEFAULT_PREFERENCE_WEIGHTS,
   updatePreferencesFromSwipe,
@@ -257,8 +257,21 @@ const DEFAULT_PRIVACY: PrivacySettings = {
   incognito: false,
 };
 
+export type AuthMode = "demo" | "supabase";
+
+export function mergePeople(cloudPeople: Person[]): Person[] {
+  if (!cloudPeople.length) return PEOPLE;
+  const seen = new Set(cloudPeople.map((p) => p.id));
+  return [...cloudPeople, ...PEOPLE.filter((p) => !seen.has(p.id))];
+}
+
 function createInitialState() {
   return {
+    authMode: "demo" as AuthMode,
+    cloudUserId: null as string | null,
+    cloudEmail: null as string | null,
+    cloudPeople: [] as Person[],
+    matchIdByPerson: {} as Record<string, string>,
     stage: "wallet" as Stage,
     wallet: null as { name: string; address: string } | null,
     nickname: "",
@@ -278,7 +291,35 @@ function createInitialState() {
   };
 }
 
+export type CloudHydratePayload = {
+  nickname?: string;
+  bio?: string;
+  tags?: string[];
+  avatarDataUrl?: string | null;
+  photoUrls?: string[];
+  verified?: boolean;
+  verifiedAt?: number | null;
+  plan?: PlanTier;
+  planExpiresAt?: number | null;
+  soulProfile?: SoulProfile;
+  privacy?: PrivacySettings;
+  people?: Person[];
+  swiped?: Record<string, SwipeKind>;
+  blocked?: string[];
+  admirerIds?: string[];
+  matches?: MatchRecord[];
+  matchIdByPerson?: Record<string, string>;
+  messagesByPerson?: Record<string, ChatMsg[]>;
+  posts?: FeedPost[];
+};
+
 export type State = ReturnType<typeof createInitialState> & {
+  setCloudSession: (user: { id: string; email: string } | null) => void;
+  setCloudPeople: (people: Person[]) => void;
+  setMatchId: (personId: string, matchId: string) => void;
+  hydrateFromCloud: (payload: CloudHydratePayload) => void;
+  setPostsFromCloud: (posts: FeedPost[]) => void;
+  upsertCloudMessage: (personId: string, msg: ChatMsg, markRead?: boolean) => void;
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
   setNickname: (n: string) => void;
@@ -338,6 +379,87 @@ export const useApp = create<State>()(
   persist(
     (set, get) => ({
       ...createInitialState(),
+      setCloudSession: (user) =>
+        set(
+          user
+            ? { authMode: "supabase", cloudUserId: user.id, cloudEmail: user.email }
+            : {
+                authMode: "demo",
+                cloudUserId: null,
+                cloudEmail: null,
+                cloudPeople: [],
+                matchIdByPerson: {},
+              },
+        ),
+      setCloudPeople: (cloudPeople) => set({ cloudPeople }),
+      setMatchId: (personId, matchId) =>
+        set((s) => ({
+          matchIdByPerson: { ...s.matchIdByPerson, [personId]: matchId },
+        })),
+      hydrateFromCloud: (payload) =>
+        set((s) => ({
+          nickname: payload.nickname !== undefined ? payload.nickname : s.nickname,
+          bio: payload.bio !== undefined ? payload.bio : s.bio,
+          tags: payload.tags !== undefined ? payload.tags : s.tags,
+          avatarDataUrl:
+            payload.avatarDataUrl !== undefined ? payload.avatarDataUrl : s.avatarDataUrl,
+          photoUrls: payload.photoUrls !== undefined ? payload.photoUrls : s.photoUrls,
+          photos:
+            payload.photoUrls !== undefined ? payload.photoUrls.length : s.photos,
+          verified: payload.verified !== undefined ? payload.verified : s.verified,
+          verifiedAt:
+            payload.verifiedAt !== undefined ? payload.verifiedAt : s.verifiedAt,
+          plan: payload.plan !== undefined ? payload.plan : s.plan,
+          planExpiresAt:
+            payload.planExpiresAt !== undefined ? payload.planExpiresAt : s.planExpiresAt,
+          soulProfile: payload.soulProfile ?? s.soulProfile,
+          privacy: payload.privacy ?? s.privacy,
+          cloudPeople: payload.people ?? s.cloudPeople,
+          swiped: payload.swiped ?? s.swiped,
+          blocked: payload.blocked ?? s.blocked,
+          admirerIds: payload.admirerIds ?? s.admirerIds,
+          matches: payload.matches ?? s.matches,
+          matchIdByPerson: payload.matchIdByPerson ?? s.matchIdByPerson,
+          messagesByPerson: payload.messagesByPerson ?? s.messagesByPerson,
+          posts: payload.posts !== undefined ? payload.posts : s.posts,
+        })),
+      setPostsFromCloud: (posts) => set({ posts }),
+      upsertCloudMessage: (personId, msg, markRead = false) =>
+        set((s) => {
+          const existing = s.messagesByPerson[personId] ?? [];
+          if (existing.some((m) => m.id === msg.id)) return s;
+          const now = Date.now();
+          const hasMatch = s.matches.some((m) => m.personId === personId);
+          const nextMatches = hasMatch
+            ? s.matches.map((m) => {
+                if (m.personId !== personId) return m;
+                return {
+                  ...m,
+                  unread: msg.mine || markRead ? 0 : m.unread + 1,
+                  blindMessagesCount: m.isBlind
+                    ? (m.blindMessagesCount ?? 0) + 1
+                    : m.blindMessagesCount,
+                };
+              })
+            : [
+                {
+                  personId,
+                  matchedAt: now,
+                  expiresAt: now + DAY,
+                  unread: msg.mine || markRead ? 0 : 1,
+                  mode: "normal" as DiscoverMode,
+                },
+                ...s.matches,
+              ];
+
+          return {
+            matches: nextMatches,
+            messagesByPerson: {
+              ...s.messagesByPerson,
+              [personId]: [...existing, msg],
+            },
+          };
+        }),
       setStage: (stage) => set({ stage }),
       setWallet: (wallet) => set({ wallet }),
       setNickname: (nickname) => set({ nickname }),
@@ -560,9 +682,15 @@ export const useApp = create<State>()(
 
       undoSwipe: (personId) =>
         set((s) => {
+          const hadSwipe = Boolean(s.swiped[personId]);
           const next = { ...s.swiped };
           delete next[personId];
-          return { swiped: next };
+          const today = todayDateKey();
+          const nextDaily =
+            hadSwipe && s.dailySwipes.date === today && s.dailySwipes.count > 0
+              ? { date: today, count: s.dailySwipes.count - 1 }
+              : s.dailySwipes;
+          return { swiped: next, dailySwipes: nextDaily };
         }),
 
       resetSwipes: () => set({ swiped: {} }),
@@ -709,13 +837,18 @@ export const useApp = create<State>()(
     }),
     {
       name: "purcc-app",
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => localStorage),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<State>) ?? {};
         return {
           ...currentState,
           ...persisted,
+          authMode: persisted.authMode ?? currentState.authMode,
+          cloudUserId: persisted.cloudUserId ?? currentState.cloudUserId,
+          cloudEmail: persisted.cloudEmail ?? currentState.cloudEmail,
+          cloudPeople: Array.isArray(persisted.cloudPeople) ? persisted.cloudPeople : currentState.cloudPeople,
+          matchIdByPerson: persisted.matchIdByPerson ?? currentState.matchIdByPerson,
           privacy: {
             ...DEFAULT_PRIVACY,
             ...(persisted.privacy ?? {}),

@@ -3,7 +3,7 @@ import { computeVibeBreakdown } from "@/lib/matching";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { ME, PEOPLE } from "@/lib/mock";
-import { useApp } from "@/lib/store";
+import { mergePeople, useApp } from "@/lib/store";
 import { WarmthRing } from "@/components/WarmthRing";
 import { ArrowLeft, BadgeCheck, MapPin, MessageCircle, ShieldCheck, Sparkles } from "lucide-react";
 
@@ -12,9 +12,8 @@ export default function PersonProfile() {
   const t = useT();
   const { id } = useParams();
   const nav = useNavigate();
-  const person = PEOPLE.find((p) => p.id === id) ?? PEOPLE[0];
-
-  const { tags: myTags, preferenceWeights, matches } = useApp();
+  const { tags: myTags, preferenceWeights, matches, cloudPeople } = useApp();
+  const person = mergePeople(cloudPeople).find((p) => p.id === id) ?? PEOPLE[0];
   const match = matches.find((m) => m.personId === person.id);
   const blindLocked = !!match?.isBlind && (match.blindMessagesCount ?? 0) < 5;
 

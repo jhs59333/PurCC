@@ -30,13 +30,15 @@ describe("PurCC useApp store", () => {
     expect(state.dailySwipes.count).toBe(1);
   });
 
-  it("recordSwipe with pass does not create a match and undoSwipe reverts swipe", () => {
+  it("recordSwipe with pass does not create a match and undoSwipe reverts swipe and dailySwipes", () => {
     const res = useApp.getState().recordSwipe("p6", "pass");
     expect(res.matched).toBe(false);
     expect(useApp.getState().swiped["p6"]).toBe("pass");
+    expect(useApp.getState().dailySwipes.count).toBe(1);
 
     useApp.getState().undoSwipe("p6");
     expect(useApp.getState().swiped["p6"]).toBeUndefined();
+    expect(useApp.getState().dailySwipes.count).toBe(0);
   });
 
   it("addMessage, toggleLoveMessage, and markChatRead update messages and unread counts", () => {

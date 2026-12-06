@@ -40,6 +40,8 @@ function txStr(s: string, lang: "zh" | "en"): string {
   return lang === "en" ? EN[s] ?? s : s;
 }
 
+let edgeUnavailable = false;
+
 async function invokeEdgeWithTimeout<T>(
   fnName: string,
   body: Record<string, unknown>,
@@ -47,6 +49,9 @@ async function invokeEdgeWithTimeout<T>(
 ): Promise<T | null> {
   // Never throw or stall static/offline demos when Edge Functions aren't deployed or reachable.
   if (typeof window === "undefined") return null;
+  if (edgeUnavailable || import.meta.env.VITE_ENABLE_EDGE_REPLY !== "true") {
+    return null;
+  }
   if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) {
     return null;
   }
@@ -56,9 +61,13 @@ async function invokeEdgeWithTimeout<T>(
       window.setTimeout(() => resolve(null), timeoutMs),
     );
     const res = await Promise.race([invokePromise, timeoutPromise]);
-    if (!res || res.error || !res.data) return null;
+    if (!res || res.error || !res.data) {
+      edgeUnavailable = true;
+      return null;
+    }
     return res.data;
   } catch {
+    edgeUnavailable = true;
     return null;
   }
 }

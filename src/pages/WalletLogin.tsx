@@ -2,8 +2,21 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "@/lib/store";
 import { getProvider, hasWallet } from "@/lib/contract";
+import { isCloudConfigured, signInWithEmail, signUpWithEmail } from "@/lib/backend";
 import { PhoneShell } from "@/components/PhoneShell";
-import { AlertTriangle, Download, Loader2, Mail, RefreshCw, Sparkles, Wallet, X } from "lucide-react";
+import { toast } from "sonner";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Download,
+  Loader2,
+  Mail,
+  RefreshCw,
+  Sparkles,
+  Wallet,
+  X,
+  Zap,
+} from "lucide-react";
 
 type Step = 0 | 1 | 2 | 3;
 type WalletKind = "meta" | "trust";
@@ -64,11 +77,21 @@ export default function WalletLogin() {
   const nav = useNavigate();
   const setWallet = useApp((s) => s.setWallet);
   const setStage = useApp((s) => s.setStage);
+  const setCloudSession = useApp((s) => s.setCloudSession);
   const [step, setStep] = useState<Step>(0);
   const [chosen, setChosen] = useState<WalletKind | null>(null);
   const [fail, setFail] = useState<FailInfo | null>(null);
 
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [emailMode, setEmailMode] = useState<"signin" | "signup">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [signupNick, setSignupNick] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authMsg, setAuthMsg] = useState("");
+
   const walletAvailable = hasWallet();
+  const cloudReady = isCloudConfigured();
 
   const reset = () => {
     setStep(0);
@@ -87,7 +110,6 @@ export default function WalletLogin() {
 
     const label = kind === "meta" ? "MetaMask" : "Trust Wallet";
 
-    // Attempt real EIP-1193 connection when a browser wallet is injected
     if (walletAvailable) {
       try {
         const provider = await getProvider();
@@ -115,7 +137,6 @@ export default function WalletLogin() {
       }
     }
 
-    // Seamless 3-step demo flow when no browser wallet extension is installed
     await new Promise((r) => setTimeout(r, 700));
     setStep(2);
     await new Promise((r) => setTimeout(r, 700));
@@ -139,29 +160,71 @@ export default function WalletLogin() {
     connect(chosen);
   };
 
-  const emailLogin = () => {
+  const enterDemoMode = () => {
+    setCloudSession(null);
     setStage("onboarding");
     nav("/onboarding");
   };
 
+  const handleEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthMsg("");
+    if (!cloudReady) {
+      enterDemoMode();
+      return;
+    }
+    const cleanEmail = email.trim();
+    if (!cleanEmail || password.length < 6) {
+      setAuthMsg("請輸入有效 Email 與至少 6 碼密碼");
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      if (emailMode === "signup") {
+        const res = await signUpWithEmail(cleanEmail, password, signupNick.trim() || undefined);
+        if (res.needsEmailConfirm) {
+          setAuthMsg("註冊成功！請至信箱點擊驗證信後再登入。");
+          toast.success("已寄出驗證信 ✉️");
+          setEmailMode("signin");
+        } else if (res.user) {
+          setCloudSession({ id: res.user.id, email: res.user.email ?? cleanEmail });
+          setStage("onboarding");
+          toast.success("註冊並登入成功 💜");
+          nav("/onboarding");
+        }
+      } else {
+        const res = await signInWithEmail(cleanEmail, password);
+        if (res.user) {
+          setCloudSession({ id: res.user.id, email: res.user.email ?? cleanEmail });
+          toast.success("歡迎回到 PurCC 💜");
+          setStage("app");
+          nav("/discover");
+        }
+      }
+    } catch (err: unknown) {
+      const msg = (err as { message?: string })?.message || "登入失敗，請確認帳號密碼";
+      setAuthMsg(msg);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   return (
     <PhoneShell>
-      <div className="h-full flex flex-col items-center justify-between px-7 py-12">
+      <div className="h-full flex flex-col items-center justify-between px-7 py-10 overflow-y-auto">
         <div className="text-center animate-slide-down">
           <div className="mx-auto w-20 h-20 rounded-3xl bg-gradient-primary grid place-items-center text-3xl shadow-glow animate-logo-pulse">
             💜
           </div>
-          <h1 className="mt-5 text-4xl font-black text-gradient">PurCC</h1>
-          <p className="mt-2 text-sm text-muted-foreground">溫暖的地方，等你來分享</p>
-          {!walletAvailable && (
-            <span className="inline-block mt-2 text-[10px] px-2.5 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
-              Demo 模擬錢包模式就緒
-            </span>
-          )}
+          <h1 className="mt-4 text-4xl font-black text-gradient">PurCC</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">溫暖的地方，等你來分享</p>
+          <span className="inline-block mt-2 text-[10px] px-2.5 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
+            {cloudReady ? "☁️ Supabase 雲端多人連線就緒" : "Demo 模擬模式就緒"}
+          </span>
         </div>
 
-        {step === 0 && (
-          <div className="w-full space-y-3 animate-slide-up">
+        {step === 0 && !showEmailForm && (
+          <div className="w-full space-y-2.5 animate-slide-up">
             {fail && (
               <div
                 role="alert"
@@ -192,7 +255,7 @@ export default function WalletLogin() {
                         {fail.primaryLabel}
                       </button>
                       <button
-                        onClick={emailLogin}
+                        onClick={() => setShowEmailForm(true)}
                         className="press inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground/80"
                       >
                         改用 Email
@@ -204,30 +267,112 @@ export default function WalletLogin() {
             )}
             <button
               onClick={() => connect("meta")}
-              className="ripple press w-full rounded-2xl p-4 flex items-center gap-3 bg-gradient-to-r from-orange-500/90 to-amber-400/90 text-white font-medium shadow-soft hover-lift"
+              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 bg-gradient-to-r from-orange-500/90 to-amber-400/90 text-white font-medium shadow-soft hover-lift"
             >
               <Wallet className="h-5 w-5" /> 使用 MetaMask 連接
               <span className="ml-auto text-xs opacity-80">Ethereum</span>
             </button>
             <button
               onClick={() => connect("trust")}
-              className="ripple press w-full rounded-2xl p-4 flex items-center gap-3 bg-gradient-to-r from-blue-500/90 to-cyan-400/90 text-white font-medium shadow-soft hover-lift"
+              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 bg-gradient-to-r from-blue-500/90 to-cyan-400/90 text-white font-medium shadow-soft hover-lift"
             >
               <Wallet className="h-5 w-5" /> 使用 Trust Wallet 連接
               <span className="ml-auto text-xs opacity-80">Multi-Chain</span>
             </button>
-            <div className="flex items-center gap-3 my-4">
+            <div className="flex items-center gap-3 my-3">
               <span className="flex-1 h-px bg-border" />
               <span className="text-xs text-muted-foreground">或</span>
               <span className="flex-1 h-px bg-border" />
             </div>
-            <button onClick={emailLogin} className="ripple press w-full rounded-2xl p-4 flex items-center gap-3 glass border border-primary/20 text-foreground/90">
-              <Mail className="h-5 w-5 text-primary" /> 使用 Email 登入
+            <button
+              onClick={() => setShowEmailForm(true)}
+              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 glass border border-primary/30 text-foreground/95"
+            >
+              <Mail className="h-5 w-5 text-primary" />
+              <span className="font-medium">使用 Email 登入 / 註冊</span>
+              <span className="ml-auto text-[10px] text-primary-glow">雲端同步</span>
             </button>
-            <p className="text-[11px] text-muted-foreground text-center mt-3 leading-relaxed">
-              🔒 我們僅使用簽名驗證身份<br />不會存取或轉移你的資產
+            <button
+              onClick={enterDemoMode}
+              className="ripple press w-full rounded-2xl p-3 flex items-center justify-center gap-2 border border-border text-xs text-muted-foreground hover:text-foreground"
+            >
+              <Zap className="h-3.5 w-3.5 text-amber-300" /> 免註冊直接體驗（本機 Demo 模式）
+            </button>
+            <p className="text-[11px] text-muted-foreground text-center pt-1 leading-relaxed">
+              🔒 錢包僅用於簽名驗證身份，不會存取或轉移資產
             </p>
           </div>
+        )}
+
+        {step === 0 && showEmailForm && (
+          <form onSubmit={handleEmailSubmit} className="w-full space-y-3 animate-slide-up">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmailForm(false);
+                  setAuthMsg("");
+                }}
+                className="press text-xs text-muted-foreground flex items-center gap-1"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> 返回
+              </button>
+              <div className="inline-flex p-0.5 rounded-full bg-muted text-xs">
+                <button
+                  type="button"
+                  onClick={() => setEmailMode("signin")}
+                  className={`px-3 py-1 rounded-full ${emailMode === "signin" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                >
+                  登入
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmailMode("signup")}
+                  className={`px-3 py-1 rounded-full ${emailMode === "signup" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                >
+                  註冊
+                </button>
+              </div>
+            </div>
+
+            {emailMode === "signup" && (
+              <input
+                value={signupNick}
+                onChange={(e) => setSignupNick(e.target.value)}
+                placeholder="你的暱稱"
+                maxLength={20}
+                className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
+              />
+            )}
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Email 信箱"
+              className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
+            />
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="密碼（至少 6 碼）"
+              className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
+            />
+
+            {authMsg && <p className="text-xs text-rose leading-relaxed">{authMsg}</p>}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="ripple press w-full py-3.5 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+              {emailMode === "signin" ? "登入 PurCC 雲端帳號" : "註冊並加入 PurCC"}
+            </button>
+          </form>
         )}
 
         {step > 0 && (
@@ -275,7 +420,7 @@ export default function WalletLogin() {
           </div>
         )}
 
-        <p className="text-[11px] text-muted-foreground/70">繼續即同意服務條款 · v1.0</p>
+        <p className="text-[11px] text-muted-foreground/70">繼續即同意服務條款 · v1.1</p>
       </div>
     </PhoneShell>
   );

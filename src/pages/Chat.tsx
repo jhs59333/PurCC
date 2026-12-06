@@ -3,7 +3,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { PEOPLE, type Person } from "@/lib/mock";
-import { useApp, type ChatMsg, type PostQuote } from "@/lib/store";
+import { mergePeople, useApp, type ChatMsg, type PostQuote } from "@/lib/store";
+import {
+  deleteCloudMatch,
+  ensureCloudMatch,
+  extendCloudMatch,
+  markCloudMessagesRead,
+  sendCloudMessage,
+  subscribeToCloudMessages,
+  toggleCloudBlock,
+  toggleCloudMessageLove,
+  uploadMediaToStorage,
+} from "@/lib/backend";
 import {
   generateChatSuggestions,
   generatePersonaReply,
@@ -41,21 +52,33 @@ export default function Chat() {
   const nav = useNavigate();
   const location = useLocation();
   const { id } = useParams();
-  const person = PEOPLE.find((p) => p.id === id) ?? PEOPLE[0];
 
   const {
+    authMode,
+    cloudUserId,
+    cloudPeople,
+    matchIdByPerson,
     messagesByPerson,
     matches,
     tags: myTags,
     privacy,
     plan,
     addMessage,
+    upsertCloudMessage,
+    setMatchId,
     toggleLoveMessage,
     markChatRead,
     extendMatch,
     unmatch,
     toggleBlock,
   } = useApp();
+
+  const person = useMemo(
+    () => mergePeople(cloudPeople).find((p) => p.id === id) ?? PEOPLE[0],
+    [cloudPeople, id],
+  );
+  const isCloudPartner = authMode === "supabase" && !!cloudUserId && !person.id.startsWith("p");
+  const cloudMatchId = matchIdByPerson[person.id];
 
   const msgs = messagesByPerson[person.id] ?? [];
   const match = matches.find((m) => m.personId === person.id);
@@ -114,6 +137,47 @@ export default function Chat() {
     setTyping(false);
   }, [person.id, markChatRead]);
 
+  // Realtime subscription for Supabase cloud matches
+  useEffect(() => {
+    if (!isCloudPartner || !cloudUserId) return;
+    let unsub: (() => void) | undefined;
+    let cancelled = false;
+
+    const init = async () => {
+      let mId = cloudMatchId;
+      if (!mId) {
+        mId = (await ensureCloudMatch(cloudUserId, person.id, {
+          isBlind: match?.isBlind,
+          mode: match?.mode,
+        })) ?? undefined;
+        if (mId && !cancelled) setMatchId(person.id, mId);
+      }
+      if (!mId || cancelled) return;
+      markCloudMessagesRead(mId, cloudUserId).catch(() => {});
+      unsub = subscribeToCloudMessages(mId, cloudUserId, (incoming) => {
+        upsertCloudMessage(person.id, incoming, true);
+        if (!incoming.mine) {
+          markCloudMessagesRead(mId!, cloudUserId).catch(() => {});
+        }
+      });
+    };
+    init();
+
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [
+    isCloudPartner,
+    cloudUserId,
+    cloudMatchId,
+    person.id,
+    match?.isBlind,
+    match?.mode,
+    setMatchId,
+    upsertCloudMessage,
+  ]);
+
   const loadSuggestions = useCallback(async () => {
     setAiLoading(true);
     const currentMsgs = useApp.getState().messagesByPerson[person.id] ?? [];
@@ -160,7 +224,7 @@ export default function Chat() {
   const blindLocked = !!match?.isBlind && blindCount < 5;
   const blurClass = BLUR_STEPS[Math.min(5, blindCount)];
 
-  const send = (
+  const send = async (
     content: string,
     extra?: { audioDataUrl?: string; audioSec?: number },
   ) => {
@@ -168,6 +232,49 @@ export default function Chat() {
     if (!trimmed) return;
     const prevBlindCount = match?.isBlind ? (match.blindMessagesCount ?? 0) : 0;
     const quoteToSend = activeQuote ?? undefined;
+
+    setText("");
+    setActiveQuote(null);
+    setShowEmoji(false);
+
+    if (isCloudPartner && cloudUserId) {
+      let mId = matchIdByPerson[person.id];
+      if (!mId) {
+        const createdId = await ensureCloudMatch(cloudUserId, person.id, {
+          isBlind: match?.isBlind,
+          mode: match?.mode,
+        });
+        if (createdId) {
+          mId = createdId;
+          setMatchId(person.id, createdId);
+        }
+      }
+      if (mId) {
+        const sent = await sendCloudMessage(mId, cloudUserId, {
+          content: trimmed,
+          audioUrl: extra?.audioDataUrl,
+          audioSec: extra?.audioSec,
+          postQuote: quoteToSend,
+        });
+        if (sent) {
+          upsertCloudMessage(person.id, sent, true);
+        } else {
+          addMessage(person.id, {
+            text: trimmed,
+            mine: true,
+            audioDataUrl: extra?.audioDataUrl,
+            audioSec: extra?.audioSec,
+            postQuote: quoteToSend,
+          });
+        }
+      }
+      if (match?.isBlind && prevBlindCount === 4) {
+        window.setTimeout(() => {
+          if (mountedRef.current) setRevealModal(true);
+        }, 350);
+      }
+      return;
+    }
 
     addMessage(person.id, {
       text: trimmed,
@@ -183,9 +290,6 @@ export default function Chat() {
       }, 350);
     }
 
-    setText("");
-    setActiveQuote(null);
-    setShowEmoji(false);
     setTyping(true);
 
     if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
@@ -211,7 +315,11 @@ export default function Chat() {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const fid = Date.now();
     setFloats((f) => [...f, { id: fid, x: e.clientX - r.left, y: e.clientY - r.top }]);
+    const nextLoved = !m.loved;
     toggleLoveMessage(person.id, m.id);
+    if (isCloudPartner && !m.id.startsWith("msg_")) {
+      toggleCloudMessageLove(m.id, nextLoved).catch(() => {});
+    }
     setTimeout(() => setFloats((f) => f.filter((x) => x.id !== fid)), 900);
   };
 
@@ -248,9 +356,16 @@ export default function Chat() {
     mediaStreamRef.current = null;
 
     if (recorder && recorder.state !== "inactive") {
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
         stream?.getTracks().forEach((tr) => tr.stop());
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (isCloudPartner && cloudUserId && blob.size > 0) {
+          const uploadedUrl = await uploadMediaToStorage("voice-notes", cloudUserId, blob, "webm");
+          if (uploadedUrl) {
+            send(`🎤 ${tx("語音")} ${duration}s`, { audioDataUrl: uploadedUrl, audioSec: duration });
+            return;
+          }
+        }
         if (blob.size > 0 && blob.size <= 300 * 1024) {
           const reader = new FileReader();
           reader.onload = () => {
@@ -306,6 +421,10 @@ export default function Chat() {
     setShowMenu(false);
     const ok = extendMatch(person.id);
     if (ok) {
+      if (isCloudPartner && cloudMatchId) {
+        const updated = useApp.getState().matches.find((m) => m.personId === person.id);
+        if (updated) extendCloudMatch(cloudMatchId, updated.expiresAt).catch(() => {});
+      }
       toast.success(t("已為你們延長 24 小時配對時間 ✨", "Extended match by 24 hours ✨"));
     } else {
       toast(t("這段配對已經延長過一次囉", "This match was already extended"));
@@ -315,6 +434,9 @@ export default function Chat() {
   const handleUnmatch = () => {
     setShowMenu(false);
     unmatch(person.id);
+    if (isCloudPartner && cloudMatchId) {
+      deleteCloudMatch(cloudMatchId).catch(() => {});
+    }
     toast(t(`已解除與 ${person.name} 的配對`, `Unmatched with ${tx(person.name)}`));
     nav("/matches");
   };
@@ -322,6 +444,9 @@ export default function Chat() {
   const handleBlock = () => {
     setShowMenu(false);
     toggleBlock(person.id);
+    if (isCloudPartner && cloudUserId) {
+      toggleCloudBlock(cloudUserId, person.id, true).catch(() => {});
+    }
     toast(t(`已封鎖並舉報 ${person.name}`, `Blocked and reported ${tx(person.name)}`));
     nav("/matches");
   };

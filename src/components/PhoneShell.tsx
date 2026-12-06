@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 /** 手機外殼 + 浮動粒子背景 */
 export function PhoneShell({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className="min-h-dvh w-full flex items-center justify-center bg-gradient-bg p-0 md:p-6 relative overflow-hidden">
+    <div className="min-h-dvh w-full flex items-center justify-center bg-gradient-bg p-0 md:p-3 relative overflow-hidden">
       {/* 背景呼吸光球 */}
       <div className="pointer-events-none absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full bg-primary/20 blur-3xl animate-breathe" />
       <div className="pointer-events-none absolute -bottom-40 -right-40 w-[500px] h-[500px] rounded-full bg-accent/20 blur-3xl animate-breathe" style={{ animationDelay: "1.5s" }} />
@@ -16,7 +16,7 @@ export function PhoneShell({ children, className }: { children: React.ReactNode;
         />
       ))}
       <div className={cn(
-        "relative w-full max-w-[430px] h-dvh md:h-[860px] md:rounded-[36px] overflow-hidden glass-strong shadow-card md:border md:border-primary/20",
+        "relative w-full max-w-[430px] h-dvh md:h-[min(844px,calc(100dvh-1.5rem))] md:rounded-[36px] overflow-hidden glass-strong shadow-card md:border md:border-primary/20",
         className
       )}>
         {children}

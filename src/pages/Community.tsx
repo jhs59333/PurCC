@@ -6,6 +6,13 @@ import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
 import { useApp } from "@/lib/store";
+import {
+  addCloudPostComment,
+  createCloudPost,
+  fetchCloudPosts,
+  toggleCloudPostLike,
+  uploadMediaToStorage,
+} from "@/lib/backend";
 import { toast } from "sonner";
 import {
   Heart,
@@ -25,7 +32,16 @@ export default function Community() {
   const lang = useLang((s) => s.lang);
   const nav = useNavigate();
 
-  const { posts, blocked, addPost, toggleLikePost, addCommentToPost } = useApp();
+  const {
+    authMode,
+    cloudUserId,
+    posts,
+    blocked,
+    addPost,
+    toggleLikePost,
+    addCommentToPost,
+    setPostsFromCloud,
+  } = useApp();
 
   const [filterTag, setFilterTag] = useState<string>("ALL");
   const [composing, setComposing] = useState(false);
@@ -52,20 +68,42 @@ export default function Community() {
     e.target.value = "";
     if (!file) return;
     try {
-      const url = await compressImageToDataUrl(file, 560, 0.78);
+      let url: string | null = null;
+      if (authMode === "supabase" && cloudUserId) {
+        const ext = file.name.split(".").pop() || "jpg";
+        url = await uploadMediaToStorage("photos", cloudUserId, file, ext);
+      }
+      if (!url) {
+        url = await compressImageToDataUrl(file, 560, 0.78);
+      }
       setDraftImage(url);
     } catch {
       toast.error(t("圖片讀取失敗，請換一張試試", "Could not load image"));
     }
   };
 
-  const publish = () => {
+  const publish = async () => {
     if (!draft.trim() && !draftImage) return;
-    addPost({
-      text: draft.trim() || (draftTag ? `#${draftTag}` : "📸"),
-      activityTag: draftTag,
-      imageUrl: draftImage,
-    });
+    const textVal = draft.trim() || (draftTag ? `#${draftTag}` : "📸");
+    if (authMode === "supabase" && cloudUserId) {
+      try {
+        await createCloudPost(cloudUserId, {
+          text: textVal,
+          activityTag: draftTag,
+          imageUrl: draftImage,
+        });
+        const fresh = await fetchCloudPosts(cloudUserId);
+        setPostsFromCloud(fresh);
+      } catch {
+        addPost({ text: textVal, activityTag: draftTag, imageUrl: draftImage });
+      }
+    } else {
+      addPost({
+        text: textVal,
+        activityTag: draftTag,
+        imageUrl: draftImage,
+      });
+    }
     setDraft("");
     setDraftTag(undefined);
     setDraftImage(undefined);
@@ -73,10 +111,32 @@ export default function Community() {
     toast.success(t("已發布到廣場 ✨", "Posted to Feed ✨"));
   };
 
-  const submitComment = () => {
+  const handleToggleLike = (p: (typeof posts)[number]) => {
+    const nextLiked = !p.liked;
+    toggleLikePost(p.id);
+    if (
+      authMode === "supabase" &&
+      cloudUserId &&
+      !p.id.startsWith("po") &&
+      !p.id.startsWith("post_")
+    ) {
+      toggleCloudPostLike(p.id, cloudUserId, nextLiked).catch(() => {});
+    }
+  };
+
+  const submitComment = async () => {
     if (!activePost || !commentInput.trim()) return;
-    addCommentToPost(activePost.id, commentInput);
+    const val = commentInput.trim();
+    addCommentToPost(activePost.id, val);
     setCommentInput("");
+    if (
+      authMode === "supabase" &&
+      cloudUserId &&
+      !activePost.id.startsWith("po") &&
+      !activePost.id.startsWith("post_")
+    ) {
+      addCloudPostComment(activePost.id, cloudUserId, val).catch(() => {});
+    }
   };
 
   const startDmFromPost = (p: (typeof posts)[number]) => {
@@ -262,7 +322,7 @@ export default function Community() {
               )}
 
               <footer className="mt-3 flex items-center gap-4 text-xs text-muted-foreground">
-                <button onClick={() => toggleLikePost(p.id)} className="press flex items-center gap-1.5 group">
+                <button onClick={() => handleToggleLike(p)} className="press flex items-center gap-1.5 group">
                   <Heart
                     className={`h-4 w-4 transition ${
                       p.liked ? "fill-rose text-rose scale-125 animate-pop-in" : "group-hover:text-rose"

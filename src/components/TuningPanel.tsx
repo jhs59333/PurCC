@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Sliders, X, RotateCcw } from "lucide-react";
 import type { DiscoverTuning } from "@/lib/tuning";
 import { DEFAULT_TUNING } from "@/lib/tuning";
+import { useT } from "@/lib/i18n";
 
 type Props = {
   tuning: DiscoverTuning;
@@ -11,22 +12,25 @@ type Props = {
 
 const FIELDS: {
   key: keyof DiscoverTuning;
-  label: string;
+  labelZh: string;
+  labelEn: string;
   min: number;
   max: number;
   step: number;
-  hint: string;
+  hintZh: string;
+  hintEn: string;
 }[] = [
-  { key: "swipeThreshold", label: "觸發門檻", min: 60, max: 240, step: 5, hint: "拖多遠會送出" },
-  { key: "stampFull", label: "戳記滿格距離", min: 30, max: 200, step: 5, hint: "LIKE/PASS 完全顯示" },
-  { key: "maxRotate", label: "最大旋轉", min: 0, max: 35, step: 1, hint: "卡片傾斜角度" },
-  { key: "perspective", label: "3D 透視強度", min: 15, max: 90, step: 1, hint: "數字越小越立體（反向）" },
-  { key: "parallax", label: "視差強度", min: 0, max: 0.3, step: 0.01, hint: "頭像跟隨偏移" },
-  { key: "liftMax", label: "上拖距離", min: 40, max: 200, step: 5, hint: "Super Like 最大上拉" },
+  { key: "swipeThreshold", labelZh: "觸發門檻", labelEn: "Swipe threshold", min: 60, max: 240, step: 5, hintZh: "拖多遠會送出", hintEn: "Drag distance to trigger swipe" },
+  { key: "stampFull", labelZh: "戳記滿格距離", labelEn: "Stamp full distance", min: 30, max: 200, step: 5, hintZh: "LIKE/PASS 完全顯示", hintEn: "Distance for full LIKE/PASS stamp" },
+  { key: "maxRotate", labelZh: "最大旋轉", labelEn: "Max rotation", min: 0, max: 35, step: 1, hintZh: "卡片傾斜角度", hintEn: "Card tilt angle" },
+  { key: "perspective", labelZh: "3D 透視強度", labelEn: "3D perspective", min: 15, max: 90, step: 1, hintZh: "數字越小越立體（反向）", hintEn: "Lower value means stronger depth" },
+  { key: "parallax", labelZh: "視差強度", labelEn: "Parallax strength", min: 0, max: 0.3, step: 0.01, hintZh: "頭像跟隨偏移", hintEn: "Photo offset while dragging" },
+  { key: "liftMax", labelZh: "上拖距離", labelEn: "Max lift distance", min: 40, max: 200, step: 5, hintZh: "Super Like 最大上拉", hintEn: "Max upward drag for Super Like" },
 ];
 
 export function TuningPanel({ tuning, onChange, onReset }: Props) {
   const [open, setOpen] = useState(false);
+  const t = useT();
 
   return (
     <>
@@ -34,7 +38,7 @@ export function TuningPanel({ tuning, onChange, onReset }: Props) {
       <button
         onClick={() => setOpen(true)}
         className="absolute bottom-[156px] right-4 z-30 grid place-items-center h-11 w-11 rounded-full glass-strong border border-primary/40 shadow-glow press"
-        aria-label="調參面板"
+        aria-label={t("調參面板", "Tuning panel")}
       >
         <Sliders className="h-5 w-5 text-primary-glow" />
       </button>
@@ -49,14 +53,21 @@ export function TuningPanel({ tuning, onChange, onReset }: Props) {
           >
             <div className="flex items-center justify-between mb-1">
               <div>
-                <h3 className="text-lg font-bold text-gradient">滑卡調參</h3>
-                <p className="text-[11px] text-muted-foreground">即時生效・自動保存</p>
+                <h3 className="text-lg font-bold text-gradient">{t("滑卡調參", "Swipe tuning")}</h3>
+                <p className="text-[11px] text-muted-foreground">{t("即時生效・自動保存", "Live preview · Auto-saved")}</p>
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={onReset} className="press flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-full border border-border text-muted-foreground hover:border-primary/60 hover:text-primary-glow">
-                  <RotateCcw className="h-3.5 w-3.5" /> 重設
+                <button
+                  onClick={onReset}
+                  className="press flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-full border border-border text-muted-foreground hover:border-primary/60 hover:text-primary-glow"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> {t("重設", "Reset")}
                 </button>
-                <button onClick={() => setOpen(false)} className="press grid place-items-center h-8 w-8 rounded-full bg-secondary">
+                <button
+                  onClick={() => setOpen(false)}
+                  aria-label={t("關閉", "Close")}
+                  className="press grid place-items-center h-8 w-8 rounded-full bg-secondary"
+                >
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -69,7 +80,7 @@ export function TuningPanel({ tuning, onChange, onReset }: Props) {
                 return (
                   <div key={f.key}>
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium">{f.label}</span>
+                      <span className="font-medium">{t(f.labelZh, f.labelEn)}</span>
                       <span className={`tabular-nums font-mono ${isDefault ? "text-muted-foreground" : "text-primary-glow"}`}>
                         {f.step < 1 ? val.toFixed(2) : Math.round(val)}
                       </span>
@@ -83,14 +94,17 @@ export function TuningPanel({ tuning, onChange, onReset }: Props) {
                       onChange={(e) => onChange(f.key, Number(e.target.value) as never)}
                       className="w-full mt-1 accent-primary"
                     />
-                    <p className="text-[10px] text-muted-foreground mt-0.5">{f.hint}</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5">{t(f.hintZh, f.hintEn)}</p>
                   </div>
                 );
               })}
             </div>
 
             <div className="mt-5 p-3 rounded-xl bg-primary/10 border border-primary/20 text-[11px] text-muted-foreground leading-relaxed">
-              💡 試試在卡片上拖拽，所有變化都會即時反映。設定保存於本機，不影響其他裝置。
+              💡 {t(
+                "試試在卡片上拖拽，所有變化都會即時反映。設定保存於本機，不影響其他裝置。",
+                "Drag a card to feel changes immediately. Settings are saved locally on this device.",
+              )}
             </div>
           </div>
         </div>

@@ -3,13 +3,20 @@ import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { ME, ALL_TAGS, PEOPLE } from "@/lib/mock";
-import { useApp } from "@/lib/store";
+import { ME, ALL_TAGS } from "@/lib/mock";
+import { mergePeople, useApp } from "@/lib/store";
 import { compressImageToDataUrl } from "@/lib/imageUpload";
+import {
+  signOutCloud,
+  toggleCloudBlock,
+  uploadMediaToStorage,
+  upsertCloudProfile,
+} from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import {
   BadgeCheck,
   Camera,
+  Cloud,
   Crown,
   Edit3,
   Loader2,
@@ -19,6 +26,7 @@ import {
   Settings,
   ShieldBan,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Wallet,
@@ -40,6 +48,10 @@ export default function Profile() {
   const t = useT();
   const tx = useTx();
   const {
+    authMode,
+    cloudUserId,
+    cloudEmail,
+    cloudPeople,
     wallet,
     nickname,
     tags: myTags,
@@ -62,9 +74,11 @@ export default function Profile() {
     toggleBlock,
     updatePrivacy,
     resetDemoData,
+    setCloudSession,
     setStage,
   } = useApp();
 
+  const allPeople = mergePeople(cloudPeople);
   const tags = myTags.length ? myTags : ME.tags;
   const [editing, setEditing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -79,12 +93,42 @@ export default function Profile() {
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const verifyInputRef = useRef<HTMLInputElement>(null);
 
-  const removeTag = (tag: string) => setTags(tags.filter((x) => x !== tag));
-  const addTag = (tag: string) => {
-    if (!tags.includes(tag)) setTags([...tags, tag]);
+  const syncProfilePatch = (patch: Parameters<typeof upsertCloudProfile>[1]) => {
+    if (authMode === "supabase" && cloudUserId) {
+      upsertCloudProfile(cloudUserId, patch).catch(() => {});
+    }
   };
 
-  const logout = () => {
+  const removeTag = (tag: string) => {
+    const next = tags.filter((x) => x !== tag);
+    setTags(next);
+    syncProfilePatch({ tags: next });
+  };
+
+  const addTag = (tag: string) => {
+    if (!tags.includes(tag)) {
+      const next = [...tags, tag];
+      setTags(next);
+      syncProfilePatch({ tags: next });
+    }
+  };
+
+  const handleToggleEdit = () => {
+    if (editing) {
+      syncProfilePatch({ bio, tags });
+    }
+    setEditing(!editing);
+  };
+
+  const logout = async () => {
+    if (authMode === "supabase") {
+      try {
+        await signOutCloud();
+      } catch {
+        // ignore
+      }
+      setCloudSession(null);
+    }
     setStage("wallet");
     nav("/");
   };
@@ -94,8 +138,16 @@ export default function Profile() {
     e.target.value = "";
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file, 320, 0.8);
-      setAvatarDataUrl(dataUrl);
+      let url: string | null = null;
+      if (authMode === "supabase" && cloudUserId) {
+        const ext = file.name.split(".").pop() || "jpg";
+        url = await uploadMediaToStorage("photos", cloudUserId, file, ext);
+      }
+      if (!url) {
+        url = await compressImageToDataUrl(file, 320, 0.8);
+      }
+      setAvatarDataUrl(url);
+      syncProfilePatch({ avatar_url: url });
       toast.success(t("頭像已更新", "Avatar updated"));
     } catch {
       toast.error(t("圖片讀取失敗，請換一張試試", "Could not read image"));
@@ -107,18 +159,34 @@ export default function Profile() {
     e.target.value = "";
     if (!file) return;
     try {
-      const dataUrl = await compressImageToDataUrl(file, 480, 0.78);
-      addPhotoUrl(dataUrl);
+      let url: string | null = null;
+      if (authMode === "supabase" && cloudUserId) {
+        const ext = file.name.split(".").pop() || "jpg";
+        url = await uploadMediaToStorage("photos", cloudUserId, file, ext);
+      }
+      if (!url) {
+        url = await compressImageToDataUrl(file, 480, 0.78);
+      }
+      addPhotoUrl(url);
+      syncProfilePatch({ photo_urls: [...photoUrls, url].slice(0, 6) });
       toast.success(t("照片已上傳", "Photo uploaded"));
     } catch {
       toast.error(t("圖片讀取失敗，請換一張試試", "Could not read image"));
     }
   };
 
+  const handleDeletePhoto = (idx: number) => {
+    const next = photoUrls.filter((_, i) => i !== idx);
+    removePhotoUrl(idx);
+    syncProfilePatch({ photo_urls: next });
+  };
+
   const runVerification = () => {
     setVerifyStep("checking");
     window.setTimeout(() => {
+      const nowIso = new Date().toISOString();
       setVerified(true);
+      syncProfilePatch({ verified: true, verified_at: nowIso, trust: Math.min(99, ME.trust + 7) });
       setVerifyStep("done");
       pushNotification({
         type: "topic",
@@ -151,10 +219,30 @@ export default function Profile() {
       <div className="relative h-full flex flex-col">
         <AppHeader title={t("我的", "Me")} />
         <div className="flex-1 overflow-y-auto px-5 pb-[88px] space-y-4">
+          {/* 雲端 / 本機連線狀態列 */}
+          <div className="rounded-2xl glass border border-border px-3.5 py-2 flex items-center gap-2 text-xs">
+            {authMode === "supabase" ? (
+              <>
+                <Cloud className="h-4 w-4 text-success shrink-0" />
+                <span className="truncate">
+                  {t("Supabase 雲端同步中", "Supabase Cloud synced")} ·{" "}
+                  <span className="text-muted-foreground">{cloudEmail}</span>
+                </span>
+              </>
+            ) : (
+              <>
+                <Smartphone className="h-4 w-4 text-primary-glow shrink-0" />
+                <span className="text-muted-foreground">
+                  {t("本機 Demo 模式（改用 Email 登入可同步雲端）", "Local Demo mode (sign in with Email to sync)")}
+                </span>
+              </>
+            )}
+          </div>
+
           {/* 個人資訊 */}
           <div className="relative rounded-3xl bg-gradient-to-br from-primary/30 via-accent/20 to-rose/20 p-5 animate-slide-up">
             <button
-              onClick={() => setEditing(!editing)}
+              onClick={handleToggleEdit}
               className="absolute top-3 right-3 press text-xs px-3 py-1 rounded-full bg-white/15 backdrop-blur flex items-center gap-1"
             >
               {editing ? (
@@ -345,7 +433,7 @@ export default function Profile() {
                     <button
                       type="button"
                       aria-label={t("刪除照片", "Delete photo")}
-                      onClick={() => removePhotoUrl(i)}
+                      onClick={() => handleDeletePhoto(i)}
                       className="press absolute top-1 right-1 h-6 w-6 rounded-full bg-black/60 text-white grid place-items-center"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -410,7 +498,10 @@ export default function Profile() {
               <Settings className="h-4 w-4 text-muted-foreground" /> {t("設定與隱私", "Settings & privacy")}
             </button>
             <button onClick={logout} className="press w-full p-4 flex items-center gap-3 text-sm text-rose">
-              <LogOut className="h-4 w-4" /> {t("斷開錢包 / 登出", "Disconnect wallet / Log out")}
+              <LogOut className="h-4 w-4" />{" "}
+              {authMode === "supabase"
+                ? t("登出雲端帳號", "Sign out")
+                : t("斷開錢包 / 登出", "Disconnect wallet / Log out")}
             </button>
           </div>
         </div>
@@ -420,7 +511,10 @@ export default function Profile() {
           onClose={() => setShowAI(false)}
           nickname={nickname || ME.name}
           tags={tags}
-          onApply={setBio}
+          onApply={(nextBio) => {
+            setBio(nextBio);
+            syncProfilePatch({ bio: nextBio });
+          }}
         />
 
         {/* 真人驗證 Modal */}
@@ -533,7 +627,11 @@ export default function Profile() {
                       <span className="text-sm">{label}</span>
                       <button
                         type="button"
-                        onClick={() => updatePrivacy({ [key]: !enabled })}
+                        onClick={() => {
+                          const next = { ...privacy, [key]: !enabled };
+                          updatePrivacy({ [key]: !enabled });
+                          syncProfilePatch({ privacy: next });
+                        }}
                         className={`relative w-11 h-6 rounded-full transition press ${
                           enabled ? "bg-gradient-primary" : "bg-muted"
                         }`}
@@ -560,7 +658,7 @@ export default function Profile() {
                 ) : (
                   <div className="space-y-1.5">
                     {blocked.map((id) => {
-                      const p = PEOPLE.find((x) => x.id === id);
+                      const p = allPeople.find((x) => x.id === id);
                       return (
                         <div
                           key={id}
@@ -570,6 +668,9 @@ export default function Profile() {
                           <button
                             onClick={() => {
                               toggleBlock(id);
+                              if (authMode === "supabase" && cloudUserId) {
+                                toggleCloudBlock(cloudUserId, id, false).catch(() => {});
+                              }
                               toast.success(t("已解除封鎖", "Unblocked"));
                             }}
                             className="press text-xs px-3 py-1 rounded-full border border-primary/40 text-primary-glow"

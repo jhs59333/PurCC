@@ -143,9 +143,13 @@ export default function Membership() {
     }
   };
 
+  const demoPrice =
+    sel.tier === 2
+      ? yearly ? "0.042 ETH / 年（Demo · 省 30%）" : "0.005 ETH / 月（Demo）"
+      : yearly ? "0.0168 ETH / 年（Demo · 省 30%）" : "0.002 ETH / 月（Demo）";
   const priceLabel = price > 0n
     ? `${Number(formatEther(price)).toFixed(6)} ${chain?.symbol ?? "ETH"}`
-    : (yearly ? "年付（約省 30%）" : "月付");
+    : demoPrice;
 
   return (
     <PhoneShell>
@@ -218,18 +222,21 @@ export default function Membership() {
               {plans.map((p, i) => (
                 <button key={p.key} onClick={() => setPlanKey(p.key)} style={{ animationDelay: `${i * 80}ms` }}
                   className={`animate-slide-up press w-full text-left rounded-3xl p-5 border-2 transition ${
-                    planKey === p.key ? "border-primary bg-gradient-to-br " + p.color + " bg-opacity-20 shadow-glow" : "border-border glass"
+                    planKey === p.key
+                      ? "border-primary bg-primary/20 shadow-glow ring-1 ring-primary/40"
+                      : "border-border glass"
                   }`}>
                   <div className="flex items-center justify-between">
-                    <p className="font-bold flex items-center gap-1">
+                    <p className="font-bold flex items-center gap-1.5 text-foreground">
+                      <span className={`inline-block h-2.5 w-2.5 rounded-full bg-gradient-to-r ${p.color}`} />
                       {p.name}
                       {p.tier === 2 && <Crown className="h-3.5 w-3.5 text-amber-300" />}
                     </p>
-                    <p className="font-mono text-xs text-muted-foreground">tier {p.tier}</p>
+                    <p className="font-mono text-xs text-primary-glow">tier {p.tier}</p>
                   </div>
                   <ul className="mt-3 space-y-1.5 text-xs">
                     {p.feats.map((f) => (
-                      <li key={f} className="flex items-center gap-2 text-foreground/80"><Check className="h-3 w-3 text-success" /> {f}</li>
+                      <li key={f} className="flex items-center gap-2 text-foreground/95"><Check className="h-3 w-3 text-success shrink-0" /> {f}</li>
                     ))}
                   </ul>
                 </button>
@@ -253,7 +260,7 @@ export default function Membership() {
               <div className="rounded-2xl glass border border-border p-4 space-y-2">
                 <div className="flex justify-between text-xs"><span className="text-muted-foreground">方案</span><span className="font-bold">{sel.name}</span></div>
                 <div className="flex justify-between text-xs"><span className="text-muted-foreground">週期</span><span>{yearly ? "12 個月" : "1 個月"}</span></div>
-                <div className="flex justify-between text-xs"><span className="text-muted-foreground">網路</span><span>{chain?.name ?? "—"}</span></div>
+                <div className="flex justify-between text-xs"><span className="text-muted-foreground">網路</span><span>{chain?.name ?? "Base (Demo)"}</span></div>
                 <div className="flex justify-between items-end mt-3 pt-3 border-t border-border">
                   <span className="text-xs text-muted-foreground">應付</span>
                   <span className="text-2xl font-black text-gradient">{priceLabel}</span>

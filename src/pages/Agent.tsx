@@ -7,8 +7,9 @@ import {
   type AgentSimulationResult,
   type SoulProfile,
 } from "@/lib/aiEngine";
-import { ME, PEOPLE, type Person } from "@/lib/mock";
-import { useApp } from "@/lib/store";
+import { ME, type Person } from "@/lib/mock";
+import { mergePeople, useApp } from "@/lib/store";
+import { ensureCloudMatch, sendCloudMessage, upsertCloudProfile } from "@/lib/backend";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
@@ -34,6 +35,9 @@ export default function Agent() {
   const nav = useNavigate();
 
   const {
+    authMode,
+    cloudUserId,
+    cloudPeople,
     nickname,
     tags: myTags,
     bio,
@@ -48,9 +52,11 @@ export default function Agent() {
     quizAnswers,
     setAgentEnabled,
     setSoulProfile,
+    setMatchId,
     agentGreetPerson,
   } = useApp();
 
+  const allPeople = useMemo(() => mergePeople(cloudPeople), [cloudPeople]);
   const effectiveTags = myTags.length ? myTags : ME.tags;
   const [logs, setLogs] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
@@ -92,7 +98,7 @@ export default function Agent() {
   const resonanceMap = useMemo(() => {
     const map: Record<string, number> = {};
     if (quizAnswers.length === 3) {
-      for (const p of PEOPLE) {
+      for (const p of allPeople) {
         const idx = parseInt(p.id.replace(/\D/g, ""), 10) || 0;
         const m =
           (quizAnswers[0] === idx % 4 ? 1 : 0) +
@@ -102,10 +108,10 @@ export default function Agent() {
       }
     }
     return map;
-  }, [quizAnswers]);
+  }, [quizAnswers, allPeople]);
 
   const rankedRecs = useMemo(() => {
-    const candidates = PEOPLE.filter((p) => !blocked.includes(p.id));
+    const candidates = allPeople.filter((p) => !blocked.includes(p.id));
     return rankPeopleByVibe(candidates, {
       myTags: effectiveTags,
       myMbti: ME.mbti,
@@ -113,7 +119,7 @@ export default function Agent() {
       weights: preferenceWeights,
       resonanceMap,
     }).slice(0, 3);
-  }, [blocked, effectiveTags, preferenceWeights, resonanceMap]);
+  }, [allPeople, blocked, effectiveTags, preferenceWeights, resonanceMap]);
 
   const run = () => {
     setRunning(true);
@@ -191,6 +197,9 @@ export default function Agent() {
 
   const saveSoul = () => {
     setSoulProfile(soulDraft);
+    if (authMode === "supabase" && cloudUserId) {
+      upsertCloudProfile(cloudUserId, { soul_profile: soulDraft }).catch(() => {});
+    }
     setEditingSoul(false);
     toast.success(t("Soul 靈魂畫像已更新", "Soul profile updated"));
   };
@@ -223,7 +232,7 @@ export default function Agent() {
     });
   };
 
-  const handleGreet = (person: Person) => {
+  const handleGreet = async (person: Person) => {
     if (agentGreetedIds.includes(person.id)) {
       nav(`/chat/${person.id}`);
       return;
@@ -235,6 +244,13 @@ export default function Agent() {
         ? `Hi ${tx(person.name)}! My DELULU noticed we both love ${shared} — "${tx(person.prompt.a)}" made me smile 💜`
         : `嗨 ${person.name}！DELULU 發現我們都喜歡${shared}，而且你寫「${person.prompt.a}」超可愛 💜`;
     agentGreetPerson(person.id, opener);
+    if (authMode === "supabase" && cloudUserId && !person.id.startsWith("p")) {
+      const mId = await ensureCloudMatch(cloudUserId, person.id);
+      if (mId) {
+        setMatchId(person.id, mId);
+        await sendCloudMessage(mId, cloudUserId, { content: opener });
+      }
+    }
     toast.success(t(`🤖 DELULU 已替你向 ${person.name} 送出問候！`, `🤖 DELULU greeted ${tx(person.name)}!`));
   };
 
