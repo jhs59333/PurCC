@@ -6,11 +6,17 @@ import { AppHeader } from "@/components/AppHeader";
 import { ME, ALL_MBTI, ALL_TAGS, CITIES } from "@/lib/mock";
 import { mergePeople, useApp } from "@/lib/store";
 import { compressImageToDataUrl } from "@/lib/imageUpload";
+import { getAddress } from "ethers";
+import { getChainId, getProvider, hasWallet } from "@/lib/contract";
+import { buildSiweMessage } from "@/lib/siwe";
 import {
+  isCloudConfigured,
+  requestSiweNonce,
   signOutCloud,
   toggleCloudBlock,
   uploadMediaToStorage,
   upsertCloudProfile,
+  verifySiweAndAuth,
 } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import {
@@ -43,6 +49,10 @@ const GESTURES = [
   { emoji: "👍", zh: "比出讚手勢", en: "Give a thumbs-up 👍" },
 ];
 
+function shortWalletAddress(addr: string): string {
+  return addr.length > 14 ? `${addr.slice(0, 6)}···${addr.slice(-4)}` : addr;
+}
+
 export default function Profile() {
   const nav = useNavigate();
   const t = useT();
@@ -74,6 +84,7 @@ export default function Profile() {
     addPhotoUrl,
     removePhotoUrl,
     setVerified,
+    setWallet,
     pushNotification,
     toggleBlock,
     updatePrivacy,
@@ -95,6 +106,7 @@ export default function Profile() {
   const [showVerify, setShowVerify] = useState(false);
   const [verifyStep, setVerifyStep] = useState<"ready" | "checking" | "done">("ready");
   const [verifyPreview, setVerifyPreview] = useState<string | null>(null);
+  const [bindingWallet, setBindingWallet] = useState(false);
   const [gestureIdx] = useState(() => Math.floor(Math.random() * GESTURES.length));
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
@@ -192,17 +204,55 @@ export default function Profile() {
   const runVerification = () => {
     setVerifyStep("checking");
     window.setTimeout(() => {
-      const nowIso = new Date().toISOString();
       setVerified(true);
-      syncProfilePatch({ verified: true, verified_at: nowIso, trust: Math.min(99, ME.trust + 7) });
       setVerifyStep("done");
       pushNotification({
         type: "topic",
-        text: "🛡️ 你已通過真人手勢驗證，信任分數 +7！",
+        text: "🛡️ 你已通過本機真人手勢預檢（雲端認證徽章由伺服器驗算核發）",
         targetPath: "/profile",
       });
-      toast.success(t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"));
+      toast.success(
+        authMode === "supabase"
+          ? t("🎉 手勢預檢完成（正式認證與信任分數由後端保護核發）", "🎉 Gesture preview passed (verified badges are issued server-side)")
+          : t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"),
+      );
     }, 1200);
+  };
+
+  const bindWalletWithSiwe = async () => {
+    if (!hasWallet()) {
+      toast.error(t("未偵測到瀏覽器錢包擴充（例如 MetaMask）", "No browser wallet detected"));
+      return;
+    }
+    setBindingWallet(true);
+    try {
+      const provider = await getProvider();
+      const accounts = (await provider.send("eth_requestAccounts", [])) as string[];
+      if (!accounts?.[0]) throw new Error("未取得錢包地址");
+      const checksumAddr = getAddress(accounts[0]);
+      const chainId = await getChainId().catch(() => 1);
+      const nonceRes = await requestSiweNonce({ address: checksumAddr, purpose: "bind" });
+      const msg = buildSiweMessage({
+        domain: window.location.host || "purcc.app",
+        address: checksumAddr,
+        statement: "Bind this Ethereum wallet to your PurCC cloud account.",
+        uri: window.location.origin,
+        version: "1",
+        chainId,
+        nonce: nonceRes.nonce,
+        issuedAt: nonceRes.issuedAt,
+        expirationTime: nonceRes.expiresAt,
+      });
+      const signer = await provider.getSigner();
+      const sig = await signer.signMessage(msg);
+      const res = await verifySiweAndAuth({ message: msg, signature: sig });
+      setWallet({ name: "SIWE Wallet", address: res.walletAddress });
+      toast.success(t(`已綁定錢包 ${shortWalletAddress(res.walletAddress)}`, `Bound ${shortWalletAddress(res.walletAddress)}`));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : t("錢包綁定失敗", "Wallet bind failed"));
+    } finally {
+      setBindingWallet(false);
+    }
   };
 
   const handleVerifySelfie = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -531,13 +581,29 @@ export default function Profile() {
           {/* 錢包 */}
           <div className="rounded-2xl glass border border-border p-4 flex items-center gap-3">
             <Wallet className="h-5 w-5 text-primary" />
-            <div className="flex-1">
+            <div className="flex-1 min-w-0">
               <p className="text-sm font-medium flex items-center gap-2">
                 {wallet?.name ?? ME.wallet.name}
                 <span className="h-2 w-2 rounded-full bg-success animate-pulse-dot" />
               </p>
-              <p className="text-[11px] text-muted-foreground font-mono">{wallet?.address ?? ME.wallet.address}</p>
+              <p className="text-[11px] text-muted-foreground font-mono truncate">
+                {shortWalletAddress(wallet?.address ?? ME.wallet.address)}
+              </p>
             </div>
+            {authMode === "supabase" && isCloudConfigured() && (
+              <button
+                type="button"
+                disabled={bindingWallet}
+                onClick={bindWalletWithSiwe}
+                className="press shrink-0 px-2.5 py-1.5 rounded-xl bg-primary/15 border border-primary/30 text-[11px] font-semibold text-primary-glow disabled:opacity-50"
+              >
+                {bindingWallet
+                  ? t("簽名中…", "Signing…")
+                  : wallet?.address?.startsWith("0x") && wallet.address.length === 42
+                    ? t("換綁 SIWE", "Rebind")
+                    : t("SIWE 綁定", "Bind Wallet")}
+              </button>
+            )}
           </div>
 
           {/* 設定 */}

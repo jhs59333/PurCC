@@ -1,8 +1,16 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { getAddress } from "ethers";
 import { useApp } from "@/lib/store";
-import { getProvider, hasWallet } from "@/lib/contract";
-import { isCloudConfigured, signInWithEmail, signUpWithEmail } from "@/lib/backend";
+import { getChainId, getProvider, hasWallet } from "@/lib/contract";
+import {
+  isCloudConfigured,
+  requestSiweNonce,
+  signInWithEmail,
+  signUpWithEmail,
+  verifySiweAndAuth,
+} from "@/lib/backend";
+import { buildSiweMessage, createLocalNonce } from "@/lib/siwe";
 import { PhoneShell } from "@/components/PhoneShell";
 import { toast } from "sonner";
 import {
@@ -114,15 +122,67 @@ export default function WalletLogin() {
       try {
         const provider = await getProvider();
         const accounts = (await provider.send("eth_requestAccounts", [])) as string[];
-        const rawAddr = accounts?.[0] || "0x1a2b00000000000000000000000000000000c3d4";
+        const rawAddr = accounts?.[0];
+        if (!rawAddr) {
+          triggerFail("sign_failed");
+          return;
+        }
+        const checksumAddr = getAddress(rawAddr);
+        const chainId = await getChainId().catch(() => 1);
+        const signer = await provider.getSigner();
 
         setStep(2);
-        const signer = await provider.getSigner();
-        await signer.signMessage(`Sign in to PurCC 💜\nAddress: ${rawAddr}`);
+        let cloudSiweActive = false;
+        let siweNonce = createLocalNonce();
+        let siweIssuedAt = new Date().toISOString();
+        let siweExpiration: string | undefined;
+
+        if (cloudReady) {
+          try {
+            const serverNonce = await requestSiweNonce({
+              address: checksumAddr,
+              purpose: "login",
+            });
+            siweNonce = serverNonce.nonce;
+            siweIssuedAt = serverNonce.issuedAt;
+            siweExpiration = serverNonce.expiresAt;
+            cloudSiweActive = true;
+          } catch {
+            cloudSiweActive = false;
+          }
+        }
+
+        const siweMessage = buildSiweMessage({
+          domain: window.location.host || "purcc.app",
+          address: checksumAddr,
+          statement: "Sign in to PurCC — Verify your Ethereum wallet identity.",
+          uri: window.location.origin,
+          version: "1",
+          chainId,
+          nonce: siweNonce,
+          issuedAt: siweIssuedAt,
+          expirationTime: siweExpiration,
+        });
+
+        const signature = await signer.signMessage(siweMessage);
+
+        if (cloudSiweActive) {
+          const verified = await verifySiweAndAuth({
+            message: siweMessage,
+            signature,
+          });
+          setStep(3);
+          setWallet({ name: label, address: verified.walletAddress });
+          toast.success(`SIWE 驗證成功：${shortenAddress(verified.walletAddress)}`);
+          return;
+        }
 
         setStep(3);
         await new Promise((r) => setTimeout(r, 450));
-        setWallet({ name: label, address: shortenAddress(rawAddr) });
+        setWallet({ name: label, address: checksumAddr });
+        if (cloudReady) {
+          toast.info("已完成本地 SIWE 簽名（雲端 siwe-auth 尚未就緒，暫以本地錢包進入）");
+        }
         setStage("onboarding");
         nav("/onboarding");
         return;

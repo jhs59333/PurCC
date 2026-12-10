@@ -69,6 +69,7 @@ async function syncAllForUser(userId: string, email: string) {
     photoUrls: profile?.photo_urls ?? undefined,
     verified: profile?.verified,
     verifiedAt: profile?.verified_at ? new Date(profile.verified_at).getTime() : null,
+    walletAddress: profile?.wallet_address ?? undefined,
     plan: (profile?.plan as PlanTier) ?? undefined,
     planExpiresAt: profile?.plan_expires_at
       ? Math.floor(new Date(profile.plan_expires_at).getTime() / 1000)

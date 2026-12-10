@@ -5,11 +5,13 @@ import {
   isCloudConfigured,
   mapMessageRow,
   profileRowToPerson,
+  sanitizeProfilePatch,
   subscribeToCloudFeed,
   subscribeToCloudMatches,
   subscribeToCloudMessages,
   subscribeToIcebreakerChannel,
   subscribeToPresenceChannel,
+  upsertCloudProfile,
 } from "@/lib/backend";
 import { mergePeople, useApp } from "@/lib/store";
 import { PEOPLE } from "@/lib/mock";
@@ -387,5 +389,54 @@ describe("PurCC Supabase backend & dual-mode store", () => {
     expect(mockChannel.untrack).toHaveBeenCalledTimes(1);
     pres.unsubscribe();
     expect(removeSpy).toHaveBeenCalled();
+  });
+
+  it("sanitizeProfilePatch and upsertCloudProfile strip privileged columns", async () => {
+    const clean = sanitizeProfilePatch({
+      nickname: "安全用戶",
+      bio: "Hello",
+      plan: "Premium",
+      plan_expires_at: "2099-01-01T00:00:00.000Z",
+      verified: true,
+      verified_at: "2026-01-01T00:00:00.000Z",
+      trust: 99,
+      wallet_address: "0x000000000000000000000000000000000000dEaD",
+    });
+
+    expect(clean).toEqual({ nickname: "安全用戶", bio: "Hello" });
+
+    const upsertSpy = vi.fn().mockResolvedValue({ error: null });
+    vi.spyOn(supabase, "from").mockReturnValue({ upsert: upsertSpy } as never);
+
+    await upsertCloudProfile("user-safe-1", {
+      city: "台北",
+      plan: "Premium",
+      verified: true,
+      trust: 99,
+      wallet_address: "0x1111111111111111111111111111111111111111",
+    });
+
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    const payload = upsertSpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.id).toBe("user-safe-1");
+    expect(payload.city).toBe("台北");
+    expect(payload).not.toHaveProperty("plan");
+    expect(payload).not.toHaveProperty("plan_expires_at");
+    expect(payload).not.toHaveProperty("verified");
+    expect(payload).not.toHaveProperty("verified_at");
+    expect(payload).not.toHaveProperty("trust");
+    expect(payload).not.toHaveProperty("wallet_address");
+  });
+
+  it("hydrateFromCloud syncs walletAddress onto store wallet state", () => {
+    useApp.getState().hydrateFromCloud({
+      walletAddress: "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+    });
+    expect(useApp.getState().wallet?.address).toBe(
+      "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+    );
+
+    useApp.getState().hydrateFromCloud({ walletAddress: null });
+    expect(useApp.getState().wallet).toBeNull();
   });
 });

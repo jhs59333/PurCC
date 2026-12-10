@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
-import { ArrowLeft, Check, Crown, Sparkles, Network, AlertTriangle } from "lucide-react";
+import { ArrowLeft, Check, Crown, RefreshCw, Sparkles, Network, AlertTriangle } from "lucide-react";
 import {
   SUPPORTED_CHAINS, MEMBERSHIP_CONTRACTS, hasWallet, getChainId, switchChain,
   subscribe, formatEther, quotePrice, fetchMyMembership, listenSubscribed, TIER_NAME, type Tier,
 } from "@/lib/contract";
+import { isCloudConfigured, verifyCloudMembership } from "@/lib/backend";
 import { useApp } from "@/lib/store";
 import { toast } from "sonner";
 
@@ -26,8 +27,9 @@ const PREFERRED_CHAINS = [1, 8453, 42161, 10, 137, 11155111];
 type Step = "select" | "checkout" | "paying" | "done";
 
 export default function Membership() {
-  const { wallet, plan, planExpiresAt, setPlan, pushNotification } = useApp();
+  const { authMode, wallet, plan, planExpiresAt, setPlan, pushNotification } = useApp();
   const [step, setStep] = useState<Step>("select");
+  const [verifyingCloud, setVerifyingCloud] = useState(false);
   const [planKey, setPlanKey] = useState<"basic" | "premium">("premium");
   const [yearly, setYearly] = useState(false);
   const [chainId, setChainId] = useState<number | null>(null);
@@ -126,16 +128,40 @@ export default function Membership() {
       setTxHash(tx.hash);
       await tx.wait();
       const exp = Math.floor(Date.now() / 1000) + (yearly ? 365 : 30) * 86400;
+      let resolvedPlan = sel.name as "Basic" | "Premium";
+      let resolvedExpires = exp;
+
+      if (authMode === "supabase" && isCloudConfigured() && chainId) {
+        try {
+          const verified = await verifyCloudMembership({
+            chainId,
+            txHash: tx.hash,
+            walletAddress: wallet?.address,
+          });
+          if (verified.plan === "Basic" || verified.plan === "Premium") {
+            resolvedPlan = verified.plan;
+          }
+          if (verified.planExpiresAt) {
+            resolvedExpires = verified.planExpiresAt;
+          }
+          toast.success(`已完成鏈上驗算並同步雲端 ${resolvedPlan} 會員！`);
+        } catch (verifyErr: unknown) {
+          const msg = verifyErr instanceof Error ? verifyErr.message : "雲端驗算暫時無法連線";
+          toast.warning(`交易已上鏈，但雲端會員驗算未完成：${msg}`);
+        }
+      } else {
+        toast.success("付款成功！");
+      }
+
       setMyTier(sel.tier as Tier);
-      setMyExpires(exp);
-      setPlan(sel.name as "Basic" | "Premium", exp);
+      setMyExpires(resolvedExpires);
+      setPlan(resolvedPlan, resolvedExpires);
       pushNotification({
         type: "topic",
-        text: `👑 已升級為 ${sel.name} 會員！`,
+        text: `👑 已升級為 ${resolvedPlan} 會員！`,
         targetPath: "/profile",
       });
       setStep("done");
-      toast.success("付款成功！");
     } catch (e: unknown) {
       const err = e as { shortMessage?: string; message?: string };
       toast.error(err?.shortMessage || err?.message || "交易失敗");
@@ -174,14 +200,43 @@ export default function Membership() {
               </div>
 
               {/* 目前會員狀態 */}
-              {myTier !== 0 && (
+              {(myTier !== 0 || (authMode === "supabase" && wallet?.address)) && (
                 <div className="rounded-2xl glass border border-primary/30 p-3 text-xs flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-primary" />
-                  目前等級：<span className="font-bold text-primary-glow">{TIER_NAME[myTier]}</span>
-                  {myExpires > 0 && (
-                    <span className="ml-auto text-muted-foreground">
-                      到期：{new Date(myExpires * 1000).toLocaleDateString()}
-                    </span>
+                  <Sparkles className="h-4 w-4 text-primary shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    目前等級：<span className="font-bold text-primary-glow">{myTier !== 0 ? TIER_NAME[myTier] : plan}</span>
+                    {myExpires > 0 && (
+                      <span className="ml-2 text-muted-foreground">
+                        到期：{new Date(myExpires * 1000).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+                  {authMode === "supabase" && isCloudConfigured() && wallet?.address && chainId && (
+                    <button
+                      type="button"
+                      disabled={verifyingCloud}
+                      onClick={async () => {
+                        setVerifyingCloud(true);
+                        try {
+                          const verified = await verifyCloudMembership({
+                            chainId,
+                            walletAddress: wallet.address,
+                          });
+                          setPlan(verified.plan, verified.planExpiresAt);
+                          if (verified.planExpiresAt) setMyExpires(verified.planExpiresAt);
+                          setMyTier(verified.plan === "Premium" ? 2 : verified.plan === "Basic" ? 1 : 0);
+                          toast.success(`已同步鏈上會員狀態：${verified.plan}`);
+                        } catch (err: unknown) {
+                          toast.error(err instanceof Error ? err.message : "鏈上驗算失敗");
+                        } finally {
+                          setVerifyingCloud(false);
+                        }
+                      }}
+                      className="press shrink-0 px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 text-[11px] font-medium text-primary-glow flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${verifyingCloud ? "animate-spin" : ""}`} />
+                      驗算同步
+                    </button>
                   )}
                 </div>
               )}

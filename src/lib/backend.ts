@@ -14,6 +14,7 @@ import type {
   DiscoverMode,
   FeedPost,
   MatchRecord,
+  PlanTier,
   PostQuote,
   PresenceActivity,
   SwipeKind,
@@ -139,13 +140,33 @@ export async function fetchCloudProfile(userId: string): Promise<Tables<"profile
   return data;
 }
 
+export const PRIVILEGED_PROFILE_COLUMNS = [
+  "plan",
+  "plan_expires_at",
+  "verified",
+  "verified_at",
+  "trust",
+  "wallet_address",
+] as const;
+
+export function sanitizeProfilePatch(
+  patch: Omit<TablesInsert<"profiles">, "id">,
+): Omit<TablesInsert<"profiles">, "id"> {
+  const clean: Record<string, unknown> = { ...patch };
+  for (const col of PRIVILEGED_PROFILE_COLUMNS) {
+    delete clean[col];
+  }
+  return clean as Omit<TablesInsert<"profiles">, "id">;
+}
+
 export async function upsertCloudProfile(
   userId: string,
   patch: Omit<TablesInsert<"profiles">, "id">,
 ) {
+  const cleanPatch = sanitizeProfilePatch(patch);
   const { error } = await supabase.from("profiles").upsert({
     id: userId,
-    ...patch,
+    ...cleanPatch,
     updated_at: new Date().toISOString(),
   });
   if (error) console.warn("upsertCloudProfile:", error.message);
@@ -1041,4 +1062,130 @@ export async function fetchCloudReplyPaceSignals(
     console.warn("fetchCloudReplyPaceSignals:", err);
     return {};
   }
+}
+
+// ---------- SIWE & On-Chain Membership Verification ----------
+
+export type SiweNonceResponse = {
+  nonce: string;
+  issuedAt: string;
+  expiresAt: string;
+  purpose: "login" | "bind";
+};
+
+export async function requestSiweNonce(params?: {
+  address?: string;
+  purpose?: "login" | "bind";
+}): Promise<SiweNonceResponse> {
+  const { data, error } = await supabase.functions.invoke("siwe-auth", {
+    body: {
+      action: "nonce",
+      address: params?.address,
+      purpose: params?.purpose ?? "login",
+    },
+  });
+  if (error) {
+    throw new Error(error.message || "無法取得 SIWE Nonce");
+  }
+  const res = data as Partial<SiweNonceResponse> & { error?: string };
+  if (!res?.nonce || !res.issuedAt || !res.expiresAt) {
+    throw new Error(res?.error || "SIWE Nonce 回應格式錯誤");
+  }
+  return {
+    nonce: res.nonce,
+    issuedAt: res.issuedAt,
+    expiresAt: res.expiresAt,
+    purpose: res.purpose === "bind" ? "bind" : "login",
+  };
+}
+
+export async function verifySiweAndAuth(params: {
+  message: string;
+  signature: string;
+  nickname?: string;
+}): Promise<{
+  mode: "login" | "bind";
+  userId: string;
+  walletAddress: string;
+}> {
+  const { data, error } = await supabase.functions.invoke("siwe-auth", {
+    body: {
+      action: "verify",
+      message: params.message,
+      signature: params.signature,
+      nickname: params.nickname,
+    },
+  });
+  if (error) {
+    throw new Error(error.message || "SIWE 簽名驗證失敗");
+  }
+
+  const res = data as {
+    error?: string;
+    mode?: "login" | "bind";
+    userId?: string;
+    walletAddress?: string;
+    tokenHash?: string;
+    verificationType?: "magiclink";
+  };
+  if (!res?.mode || !res.userId || !res.walletAddress) {
+    throw new Error(res?.error || "SIWE 驗證回應不完整");
+  }
+
+  if (res.mode === "login") {
+    if (!res.tokenHash) {
+      throw new Error("SIWE 登入缺少雲端驗證權杖");
+    }
+    const { error: otpErr } = await supabase.auth.verifyOtp({
+      type: res.verificationType ?? "magiclink",
+      token_hash: res.tokenHash,
+    });
+    if (otpErr) {
+      throw new Error(otpErr.message || "無法建立 Supabase 雲端工作階段");
+    }
+  }
+
+  return {
+    mode: res.mode,
+    userId: res.userId,
+    walletAddress: res.walletAddress,
+  };
+}
+
+export type VerifyMembershipResult = {
+  verified: boolean;
+  plan: PlanTier;
+  planExpiresAt: number | null;
+  walletAddress: string;
+  chainId: number;
+  txHash: string | null;
+};
+
+export async function verifyCloudMembership(params: {
+  chainId: number;
+  txHash?: string;
+  walletAddress?: string;
+}): Promise<VerifyMembershipResult> {
+  const { data, error } = await supabase.functions.invoke("verify-membership", {
+    body: {
+      chainId: params.chainId,
+      txHash: params.txHash,
+      walletAddress: params.walletAddress,
+    },
+  });
+  if (error) {
+    throw new Error(error.message || "鏈上會員驗算失敗");
+  }
+  const res = data as Partial<VerifyMembershipResult> & { error?: string };
+  if (!res?.verified || !res.plan || !res.walletAddress) {
+    throw new Error(res?.error || "鏈上會員驗算回應不完整");
+  }
+  return {
+    verified: Boolean(res.verified),
+    plan: res.plan,
+    planExpiresAt: res.planExpiresAt ?? null,
+    walletAddress: res.walletAddress,
+    chainId: res.chainId ?? params.chainId,
+    txHash: res.txHash ?? null,
+  };
 }

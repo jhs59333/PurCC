@@ -384,6 +384,7 @@ export type CloudHydratePayload = {
   photoUrls?: string[];
   verified?: boolean;
   verifiedAt?: number | null;
+  walletAddress?: string | null;
   plan?: PlanTier;
   planExpiresAt?: number | null;
   soulProfile?: SoulProfile;
@@ -531,6 +532,15 @@ export const useApp = create<State>()(
           verified: payload.verified !== undefined ? payload.verified : s.verified,
           verifiedAt:
             payload.verifiedAt !== undefined ? payload.verifiedAt : s.verifiedAt,
+          wallet:
+            payload.walletAddress !== undefined
+              ? payload.walletAddress
+                ? {
+                    name: s.wallet?.name || "SIWE Wallet",
+                    address: payload.walletAddress,
+                  }
+                : null
+              : s.wallet,
           plan: payload.plan !== undefined ? payload.plan : s.plan,
           planExpiresAt:
             payload.planExpiresAt !== undefined ? payload.planExpiresAt : s.planExpiresAt,
