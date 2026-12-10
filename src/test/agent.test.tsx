@@ -138,4 +138,49 @@ describe("Agent, Discover, PersonProfile, Profile dynamic myMbti/myCity & UUID r
     expect(useApp.getState().city).toBe("東京");
     expect(useApp.getState().mbti).toBe("ENFJ");
   });
+
+  it("Agent displays two-sided P(Like) x P(Reply) pill and Discover renders cold-start member badge", () => {
+    const coldCloudUuid = "a1111111-2222-4333-8444-555566667777";
+    const coldCloudPerson: Person = {
+      ...PEOPLE[0],
+      id: coldCloudUuid,
+      name: "ColdCloudTop",
+      city: "台北",
+      mbti: "INFJ",
+      tags: ["咖啡控", "旅行", "攝影", "音樂"],
+      warmth: 98,
+      trust: 99,
+      verified: true,
+    };
+
+    useApp.getState().setCloudPeople([coldCloudPerson]);
+    useApp.getState().setTags(["咖啡控", "旅行", "攝影", "音樂"]);
+    useApp.getState().hydrateFromCloud({
+      replyPaceByPerson: {
+        [coldCloudUuid]: { userId: coldCloudUuid, tier: "new", quantile: 0 },
+      },
+    });
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <Agent />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("對話轉換")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /ColdCloudTop/ }));
+    expect(screen.getByText(/P\(喜歡\).*P\(回覆\)/)).toBeInTheDocument();
+    unmount();
+
+    // Mark others swiped so ColdCloudTop is guaranteed top of Discover stack
+    for (const p of PEOPLE) {
+      useApp.getState().recordSwipe(p.id, "pass");
+    }
+    render(
+      <MemoryRouter>
+        <Discover />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/新朋友/)).toBeInTheDocument();
+  });
 });

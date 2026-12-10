@@ -1,6 +1,10 @@
 import { useLang, useT, useTx } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/imageUpload";
-import { buildResonanceMap, rankPeopleByVibe } from "@/lib/matching";
+import {
+  buildResonanceMap,
+  DEFAULT_EXPLORATION_RATE,
+  rankPeopleByVibe,
+} from "@/lib/matching";
 import {
   generateAgentSimulation,
   refreshSoulProfile,
@@ -48,6 +52,7 @@ export default function Agent() {
     messagesByPerson,
     posts,
     preferenceWeights,
+    replyPaceByPerson,
     soulProfile,
     agentEnabled,
     agentGreetedIds,
@@ -66,6 +71,7 @@ export default function Agent() {
   const [running, setRunning] = useState(false);
   const [openSoul, setOpenSoul] = useState(true);
   const [openRec, setOpenRec] = useState<string | null>(null);
+  const [scanSeed, setScanSeed] = useState(() => (Date.now() & 0xffffffff) >>> 0);
   const [editingSoul, setEditingSoul] = useState(false);
   const [soulDraft, setSoulDraft] = useState<SoulProfile>(soulProfile);
 
@@ -112,25 +118,41 @@ export default function Agent() {
       myCity: effectiveCity,
       weights: preferenceWeights,
       resonanceMap,
+      replyPaceMap: replyPaceByPerson,
+      thompsonSampling: true,
+      explorationRate: DEFAULT_EXPLORATION_RATE,
+      seed: scanSeed,
+      reserveTopSlot: true,
     }).slice(0, 3);
-  }, [allPeople, blocked, effectiveTags, effectiveMbti, effectiveCity, preferenceWeights, resonanceMap]);
+  }, [
+    allPeople,
+    blocked,
+    effectiveTags,
+    effectiveMbti,
+    effectiveCity,
+    preferenceWeights,
+    resonanceMap,
+    replyPaceByPerson,
+    scanSeed,
+  ]);
 
   const run = () => {
+    setScanSeed((Date.now() & 0xffffffff) >>> 0);
     setRunning(true);
     setLogs([]);
     const steps =
       lang === "en"
         ? [
             "🔍 Scanning 1,287 active profiles…",
-            "💜 Computing Vibe Score (Jaccard + MBTI + Distance)…",
-            `🧠 Applying Bayesian weights (${preferenceWeights.totalSwipes} swipes)…`,
+            "💜 Computing two-sided P(Like) × P(Reply) & cold-start Beta(3,2) prior…",
+            `🧠 Beta Thompson Sampling (15% explore · ${preferenceWeights.totalSwipes} swipes · ${preferenceWeights.conversationSignals} chat signals)…`,
             "🛡 Filtering 17-dimension Trust Score…",
             `✨ Found ${rankedRecs.length} top resonated matches!`,
           ]
         : [
             "🔍 掃描全平台 1,287 位使用者…",
-            "💜 計算 Vibe Score（Jaccard + MBTI + 地區）…",
-            `🧠 套用 Bayesian 偏好權重（已學習 ${preferenceWeights.totalSwipes} 次滑動）…`,
+            "💜 計算雙向 P(喜歡) × P(回覆) 與冷啟動 Beta(3,2) 先驗…",
+            `🧠 Beta Thompson Sampling（15% 探索 · ${preferenceWeights.totalSwipes} 次滑動 · ${preferenceWeights.conversationSignals} 次對話轉換）…`,
             "🛡 過濾 17 維度 Trust Score…",
             `✨ 找到 ${rankedRecs.length} 位高契合度朋友！`,
           ];
@@ -361,6 +383,8 @@ export default function Agent() {
                 [t("偏好標籤", "Top interests"), topLearnedTags],
                 [t("契合 MBTI", "Best MBTI"), topLearnedMbti],
                 [t("學習樣本", "Swipe samples"), `${preferenceWeights.totalSwipes} ${t("次", "swipes")}`],
+                [t("對話轉換", "Chat signals"), `${preferenceWeights.conversationSignals} ${t("次", "signals")}`],
+                [t("探索比例", "Exploration"), "15% Thompson"],
               ].map(([k, v]) => (
                 <div key={k} className="rounded-xl bg-muted/50 p-2">
                   <p className="text-muted-foreground">{k}</p>
@@ -408,6 +432,17 @@ export default function Agent() {
                     </button>
                     {open && (
                       <div className="px-4 pb-4 space-y-2.5 animate-slide-down">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="px-2 py-0.5 rounded-full bg-primary/15 text-primary-glow font-mono">
+                            {t("P(喜歡)", "P(Like)")} {Math.round(breakdown.pLike * 100)}% ×{" "}
+                            {t("P(回覆)", "P(Reply)")} {Math.round(breakdown.pReply * 100)}%
+                          </span>
+                          {breakdown.explored && (
+                            <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-300 font-medium">
+                              ✨ {t("探索推薦", "Explore Pick")}
+                            </span>
+                          )}
+                        </div>
                         {breakdown.dimensions.map((d) => (
                           <div key={d.key}>
                             <div className="flex justify-between text-[11px] mb-0.5">

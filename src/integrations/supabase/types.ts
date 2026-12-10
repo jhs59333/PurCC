@@ -386,7 +386,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      get_reply_pace_percentiles: {
+        Args: { target_user_ids?: string[] | null }
+        Returns: {
+          user_id: string
+          pace_tier: string
+          pace_quantile: number
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never

@@ -12,7 +12,16 @@ export default function PersonProfile() {
   const t = useT();
   const { id } = useParams();
   const nav = useNavigate();
-  const { mbti, city, tags: myTags, preferenceWeights, matches, cloudPeople, quizAnswers } = useApp();
+  const {
+    mbti,
+    city,
+    tags: myTags,
+    preferenceWeights,
+    replyPaceByPerson,
+    matches,
+    cloudPeople,
+    quizAnswers,
+  } = useApp();
   const person = mergePeople(cloudPeople).find((p) => p.id === id) ?? PEOPLE[0];
   const match = matches.find((m) => m.personId === person.id);
   const blindLocked = !!match?.isBlind && (match.blindMessagesCount ?? 0) < 5;
@@ -23,6 +32,7 @@ export default function PersonProfile() {
     myCity: city?.trim() || ME.city,
     weights: preferenceWeights,
     quizResonance: quizAnswers.length === 3 ? computeQuizResonance(person, quizAnswers) : undefined,
+    replyPace: replyPaceByPerson[person.id],
   });
 
   return (
@@ -65,6 +75,13 @@ export default function PersonProfile() {
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-400/15 text-sky-300">
                 <ShieldCheck className="h-3 w-3" /> {t("信任", "Trust")} {person.trust}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300">
+                {breakdown.replyPaceTier === "fast" || breakdown.replyPaceTier === "active"
+                  ? t("⚡ 回覆活躍", "⚡ Fast Replies")
+                  : breakdown.replyPaceTier === "new"
+                    ? t("🌱 新朋友", "🌱 New Member")
+                    : t("💬 穩定回覆", "💬 Steady Replies")}
               </span>
             </div>
           </div>

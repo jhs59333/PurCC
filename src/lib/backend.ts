@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Json, Tables, TablesInsert } from "@/integrations/supabase/types";
+import type { ReplyPaceSignal, ReplyPaceTier } from "@/lib/matching";
 import { PEOPLE, type Person } from "@/lib/mock";
 import type {
   ChatMsg,
@@ -528,4 +529,64 @@ export function subscribeToCloudMessages(
   return () => {
     supabase.removeChannel(channel);
   };
+}
+
+const VALID_PACE_TIERS = new Set<ReplyPaceTier>([
+  "new",
+  "steady",
+  "warm",
+  "active",
+  "fast",
+]);
+
+export async function fetchCloudReplyPaceSignals(
+  userIds: string[],
+): Promise<Record<string, ReplyPaceSignal>> {
+  const cloudIds = Array.from(
+    new Set(
+      userIds.filter(
+        (id): id is string =>
+          typeof id === "string" && id.trim().length > 0 && !id.startsWith("p"),
+      ),
+    ),
+  );
+  if (!cloudIds.length || !isCloudConfigured()) return {};
+
+  try {
+    const { data, error } = await supabase.rpc("get_reply_pace_percentiles", {
+      target_user_ids: cloudIds.slice(0, 100),
+    });
+    if (error || !Array.isArray(data)) {
+      if (error) console.warn("fetchCloudReplyPaceSignals:", error.message);
+      return {};
+    }
+
+    const result: Record<string, ReplyPaceSignal> = {};
+    for (const row of data) {
+      if (!row || typeof row !== "object") continue;
+      const userId = row.user_id;
+      const tier = row.pace_tier;
+      const quantile = row.pace_quantile;
+      if (
+        typeof userId === "string" &&
+        userId.length > 0 &&
+        typeof tier === "string" &&
+        VALID_PACE_TIERS.has(tier as ReplyPaceTier) &&
+        typeof quantile === "number" &&
+        Number.isInteger(quantile) &&
+        quantile >= 0 &&
+        quantile <= 4
+      ) {
+        result[userId] = {
+          userId,
+          tier: tier as ReplyPaceTier,
+          quantile: quantile as 0 | 1 | 2 | 3 | 4,
+        };
+      }
+    }
+    return result;
+  } catch (err) {
+    console.warn("fetchCloudReplyPaceSignals:", err);
+    return {};
+  }
 }

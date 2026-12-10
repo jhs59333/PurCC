@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { PEOPLE } from "@/lib/mock";
+import { COLD_START_PRIOR, normalizePreferenceWeights } from "@/lib/matching";
 import { useApp } from "@/lib/store";
 
 describe("PurCC useApp store", () => {
@@ -183,5 +184,70 @@ describe("PurCC useApp store", () => {
 
     useApp.getState().agentGreetPerson(cloudUuid, "嗨 CloudMina！");
     expect(useApp.getState().notifications[0].text).toContain("CloudMina");
+  });
+
+  it("triggers opened_24h (+3) and back_and_forth_3 (+5) idempotently, ignores stale matches & one-sided spam", () => {
+    const matched = useApp.getState().recordSwipe("p9", "like", { forceMatch: true });
+    expect(matched.matched).toBe(true);
+
+    // Within 24h, sending first mine message logs opened_24h (+3 alpha) once
+    useApp.getState().addMessage("p9", { text: "嗨！很高興認識你", mine: true });
+    let w = useApp.getState().preferenceWeights;
+    expect(w.conversationSignals).toBe(1);
+    expect(w.recordedSignals["p9"]).toEqual(["opened_24h"]);
+    const firstTag = PEOPLE.find((p) => p.id === "p9")!.tags[0];
+    // +1 from initial like swipe, +3 from opened_24h
+    expect(w.tagBeta[firstTag].alpha).toBe(COLD_START_PRIOR.alpha + 4);
+
+    // One-sided spam does NOT trigger back_and_forth_3 or duplicate opened_24h
+    useApp.getState().addMessage("p9", { text: "連發 2", mine: true });
+    useApp.getState().addMessage("p9", { text: "連發 3", mine: true });
+    useApp.getState().addMessage("p9", { text: "連發 4", mine: true });
+    expect(useApp.getState().preferenceWeights.conversationSignals).toBe(1);
+
+    // Alternating replies until 3 full rounds triggers back_and_forth_3 (+5 alpha) once
+    useApp.getState().addMessage("p9", { text: "哈囉！", mine: false });
+    useApp.getState().addMessage("p9", { text: "最近在忙什麼？", mine: true });
+    useApp.getState().addMessage("p9", { text: "在喝手沖咖啡", mine: false });
+    useApp.getState().addMessage("p9", { text: "我也很喜歡手沖！", mine: true });
+    w = useApp.getState().preferenceWeights;
+    expect(w.conversationSignals).toBe(2);
+    expect(w.recordedSignals["p9"]).toEqual(["opened_24h", "back_and_forth_3"]);
+    expect(w.tagBeta[firstTag].alpha).toBe(COLD_START_PRIOR.alpha + 9);
+
+    // Further messages stay idempotent
+    useApp.getState().addMessage("p9", { text: "週末見！", mine: false });
+    expect(useApp.getState().preferenceWeights.conversationSignals).toBe(2);
+
+    // Stale match (>24h ago) does not earn opened_24h
+    useApp.setState((s) => ({
+      matches: s.matches.map((m) =>
+        m.personId === "p3" ? { ...m, matchedAt: Date.now() - 48 * 3600 * 1000 } : m,
+      ),
+    }));
+    const beforeStale = useApp.getState().preferenceWeights.conversationSignals;
+    useApp.getState().addMessage("p3", { text: "遲來的問候", mine: true });
+    expect(useApp.getState().preferenceWeights.conversationSignals).toBe(beforeStale);
+  });
+
+  it("normalizes legacy v4 preferenceWeights and hydrates/clears replyPaceByPerson", () => {
+    const legacyNormalized = normalizePreferenceWeights({
+      tagAffinity: { 咖啡控: 0.4 },
+      totalSwipes: 3,
+    });
+    expect(legacyNormalized.tagBeta).toEqual({});
+    expect(legacyNormalized.conversationSignals).toBe(0);
+    expect(legacyNormalized.recordedSignals).toEqual({});
+
+    useApp.getState().setCloudSession({ id: "u1", email: "u1@purcc.app" });
+    useApp.getState().hydrateFromCloud({
+      replyPaceByPerson: {
+        "uuid-fast": { userId: "uuid-fast", tier: "fast", quantile: 4 },
+      },
+    });
+    expect(useApp.getState().replyPaceByPerson["uuid-fast"].tier).toBe("fast");
+
+    useApp.getState().setCloudSession(null);
+    expect(useApp.getState().replyPaceByPerson).toEqual({});
   });
 });

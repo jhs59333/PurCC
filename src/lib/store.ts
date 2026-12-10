@@ -2,9 +2,13 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { ME, PEOPLE, POSTS, type Person } from "@/lib/mock";
 import {
+  countConversationRounds,
   DEFAULT_PREFERENCE_WEIGHTS,
+  normalizePreferenceWeights,
+  updatePreferencesFromConversion,
   updatePreferencesFromSwipe,
   type PreferenceWeights,
+  type ReplyPaceSignal,
 } from "@/lib/matching";
 import { DEFAULT_SOUL_PROFILE, type SoulProfile } from "@/lib/aiEngine";
 
@@ -97,6 +101,32 @@ function buildSeededGreeting(personId: string, cloudPeople: Person[] = []): stri
   if (!person) return "嗨！很高興認識你 👋";
   const tag = person.tags[0] ?? "聊天";
   return `嗨！很高興配對成功 👋 我最近「${person.prompt.a}」，你也喜歡${tag}嗎？`;
+}
+
+function applyConversationConversionSignals(
+  state: { cloudPeople: Person[]; preferenceWeights: PreferenceWeights },
+  personId: string,
+  nextMsgs: ChatMsg[],
+  nextMatches: MatchRecord[],
+  msg: ChatMsg,
+): PreferenceWeights {
+  const person = mergePeople(state.cloudPeople).find((p) => p.id === personId);
+  if (!person) return state.preferenceWeights;
+  let weights = normalizePreferenceWeights(state.preferenceWeights);
+  if (msg.mine) {
+    const match = nextMatches.find((m) => m.personId === personId);
+    if (
+      match &&
+      msg.createdAt - match.matchedAt <= DAY &&
+      msg.createdAt >= match.matchedAt - 60_000
+    ) {
+      weights = updatePreferencesFromConversion(weights, person, "opened_24h");
+    }
+  }
+  if (countConversationRounds(nextMsgs) >= 3) {
+    weights = updatePreferencesFromConversion(weights, person, "back_and_forth_3");
+  }
+  return weights;
 }
 
 function createInitialPosts(now = Date.now()): FeedPost[] {
@@ -243,7 +273,8 @@ function createInitialDemoData(now = Date.now()) {
     boostUntil: null as number | null,
     quizAnswers: [] as number[],
     quizPersona: null as string | null,
-    preferenceWeights: { ...DEFAULT_PREFERENCE_WEIGHTS },
+    preferenceWeights: normalizePreferenceWeights(DEFAULT_PREFERENCE_WEIGHTS),
+    replyPaceByPerson: {} as Record<string, ReplyPaceSignal>,
     agentGreetedIds: [] as string[],
     admirerIds: ["p4", "p5", "p6", "p7", "p8", "p9"],
     dailySwipes: { date: todayDateKey(), count: 0 },
@@ -314,6 +345,7 @@ export type CloudHydratePayload = {
   matches?: MatchRecord[];
   matchIdByPerson?: Record<string, string>;
   messagesByPerson?: Record<string, ChatMsg[]>;
+  replyPaceByPerson?: Record<string, ReplyPaceSignal>;
   posts?: FeedPost[];
 };
 
@@ -395,6 +427,7 @@ export const useApp = create<State>()(
                 cloudEmail: null,
                 cloudPeople: [],
                 matchIdByPerson: {},
+                replyPaceByPerson: {},
               },
         ),
       setCloudPeople: (cloudPeople) => set({ cloudPeople }),
@@ -435,6 +468,7 @@ export const useApp = create<State>()(
           matches: payload.matches ?? s.matches,
           matchIdByPerson: payload.matchIdByPerson ?? s.matchIdByPerson,
           messagesByPerson: payload.messagesByPerson ?? s.messagesByPerson,
+          replyPaceByPerson: payload.replyPaceByPerson ?? s.replyPaceByPerson,
           posts: payload.posts !== undefined ? payload.posts : s.posts,
         })),
       setPostsFromCloud: (posts) => set({ posts }),
@@ -466,12 +500,22 @@ export const useApp = create<State>()(
                 ...s.matches,
               ];
 
+          const nextMsgs = [...existing, msg];
+          const nextWeights = applyConversationConversionSignals(
+            s,
+            personId,
+            nextMsgs,
+            nextMatches,
+            msg,
+          );
+
           return {
             matches: nextMatches,
             messagesByPerson: {
               ...s.messagesByPerson,
-              [personId]: [...existing, msg],
+              [personId]: nextMsgs,
             },
+            preferenceWeights: nextWeights,
           };
         }),
       setStage: (stage) => set({ stage }),
@@ -538,13 +582,22 @@ export const useApp = create<State>()(
         const nextGreeted = state.agentGreetedIds.includes(personId)
           ? state.agentGreetedIds
           : [...state.agentGreetedIds, personId];
+        const nextMsgs = [...prevMsgs, msg];
+        const nextWeights = applyConversationConversionSignals(
+          state,
+          personId,
+          nextMsgs,
+          nextMatches,
+          msg,
+        );
 
         set({
           matches: nextMatches,
           messagesByPerson: {
             ...state.messagesByPerson,
-            [personId]: [...prevMsgs, msg],
+            [personId]: nextMsgs,
           },
+          preferenceWeights: nextWeights,
           agentGreetedIds: nextGreeted,
           notifications: [
             {
@@ -771,12 +824,22 @@ export const useApp = create<State>()(
                 ...s.matches,
               ];
 
+          const nextMsgs = [...prevMsgs, created];
+          const nextWeights = applyConversationConversionSignals(
+            s,
+            personId,
+            nextMsgs,
+            nextMatches,
+            created,
+          );
+
           return {
             matches: nextMatches,
             messagesByPerson: {
               ...s.messagesByPerson,
-              [personId]: [...prevMsgs, created],
+              [personId]: nextMsgs,
             },
+            preferenceWeights: nextWeights,
           };
         });
         return created;
@@ -855,7 +918,7 @@ export const useApp = create<State>()(
     }),
     {
       name: "purcc-app",
-      version: 4,
+      version: 5,
       storage: createJSONStorage(() => localStorage),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<State>) ?? {};
@@ -867,6 +930,12 @@ export const useApp = create<State>()(
           cloudEmail: persisted.cloudEmail ?? currentState.cloudEmail,
           cloudPeople: Array.isArray(persisted.cloudPeople) ? persisted.cloudPeople : currentState.cloudPeople,
           matchIdByPerson: persisted.matchIdByPerson ?? currentState.matchIdByPerson,
+          replyPaceByPerson:
+            persisted.replyPaceByPerson &&
+            typeof persisted.replyPaceByPerson === "object" &&
+            !Array.isArray(persisted.replyPaceByPerson)
+              ? persisted.replyPaceByPerson
+              : currentState.replyPaceByPerson,
           privacy: {
             ...DEFAULT_PRIVACY,
             ...(persisted.privacy ?? {}),
@@ -875,10 +944,7 @@ export const useApp = create<State>()(
             ...DEFAULT_SOUL_PROFILE,
             ...(persisted.soulProfile ?? {}),
           },
-          preferenceWeights: {
-            ...DEFAULT_PREFERENCE_WEIGHTS,
-            ...(persisted.preferenceWeights ?? {}),
-          },
+          preferenceWeights: normalizePreferenceWeights(persisted.preferenceWeights),
           blocked: Array.isArray(persisted.blocked) ? persisted.blocked : currentState.blocked,
           tags: Array.isArray(persisted.tags) ? persisted.tags : currentState.tags,
           photoUrls: Array.isArray(persisted.photoUrls) ? persisted.photoUrls : currentState.photoUrls,

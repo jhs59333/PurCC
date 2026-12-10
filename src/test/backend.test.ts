@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { isCloudConfigured, mapMessageRow, profileRowToPerson } from "@/lib/backend";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  fetchCloudReplyPaceSignals,
+  isCloudConfigured,
+  mapMessageRow,
+  profileRowToPerson,
+} from "@/lib/backend";
 import { mergePeople, useApp } from "@/lib/store";
 import { PEOPLE } from "@/lib/mock";
 
@@ -7,6 +13,11 @@ describe("PurCC Supabase backend & dual-mode store", () => {
   beforeEach(() => {
     localStorage.clear();
     useApp.getState().reset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it("isCloudConfigured reflects Vite Supabase env vars", () => {
@@ -120,5 +131,48 @@ describe("PurCC Supabase backend & dual-mode store", () => {
     useApp.getState().setCloudSession(null);
     expect(useApp.getState().authMode).toBe("demo");
     expect(useApp.getState().cloudUserId).toBeNull();
+  });
+
+  it("fetchCloudReplyPaceSignals filters mock IDs, sanitizes discrete quantiles, and handles RPC errors", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "test-anon-key");
+
+    const rpcSpy = vi.spyOn(supabase, "rpc").mockResolvedValueOnce({
+      data: [
+        { user_id: "uuid-fast", pace_tier: "fast", pace_quantile: 4, extra_leak: "ignored" },
+        { user_id: "uuid-new", pace_tier: "new", pace_quantile: 0 },
+        { user_id: "uuid-bad-tier", pace_tier: "hacked", pace_quantile: 2 },
+        { user_id: "uuid-bad-q", pace_tier: "warm", pace_quantile: 9 },
+      ],
+      error: null,
+    } as never);
+
+    const signals = await fetchCloudReplyPaceSignals([
+      "p0",
+      "p1",
+      "uuid-fast",
+      "uuid-new",
+      "uuid-fast",
+    ]);
+
+    expect(rpcSpy).toHaveBeenCalledWith("get_reply_pace_percentiles", {
+      target_user_ids: ["uuid-fast", "uuid-new"],
+    });
+    expect(signals).toEqual({
+      "uuid-fast": { userId: "uuid-fast", tier: "fast", quantile: 4 },
+      "uuid-new": { userId: "uuid-new", tier: "new", quantile: 0 },
+    });
+
+    // Mock-only IDs skip RPC call
+    rpcSpy.mockClear();
+    expect(await fetchCloudReplyPaceSignals(["p0", "p2"])).toEqual({});
+    expect(rpcSpy).not.toHaveBeenCalled();
+
+    // RPC failure degrades gracefully to empty map
+    rpcSpy.mockResolvedValueOnce({
+      data: null,
+      error: { message: "permission denied" },
+    } as never);
+    expect(await fetchCloudReplyPaceSignals(["uuid-fast"])).toEqual({});
   });
 });

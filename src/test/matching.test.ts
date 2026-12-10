@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { PEOPLE } from "@/lib/mock";
+import { PEOPLE, type Person } from "@/lib/mock";
 import {
   buildResonanceMap,
+  COLD_START_PRIOR,
   computeQuizResonance,
   computeVibeBreakdown,
+  countConversationRounds,
+  DEFAULT_EXPLORATION_RATE,
   DEFAULT_PREFERENCE_WEIGHTS,
+  getReplyPaceBetaPrior,
   hashPersonId,
+  normalizePreferenceWeights,
   rankPeopleByVibe,
+  updatePreferencesFromConversion,
   updatePreferencesFromSwipe,
 } from "@/lib/matching";
 
@@ -162,5 +168,144 @@ describe("PurCC matching & Vibe Score engine", () => {
     // Consistent rejection of non-3-length quiz answers
     expect(computeQuizResonance(taipeiInfj, [0, 1, 2, 3])).toBe(0);
     expect(buildResonanceMap([taipeiInfj], [0, 1, 2, 3])).toEqual({});
+  });
+
+  it("uses two-sided P(like)*P(reply) formula and monotonic reply-pace uplift with cold-start protection", () => {
+    const basePerson: Person = { ...PEOPLE[0], id: "u-cloud-1", verified: true, trust: 90 };
+    const opts = {
+      myTags: basePerson.tags,
+      myMbti: basePerson.mbti,
+      myCity: basePerson.city,
+      weights: DEFAULT_PREFERENCE_WEIGHTS,
+    };
+
+    const steady = computeVibeBreakdown(basePerson, {
+      ...opts,
+      replyPace: { userId: basePerson.id, tier: "steady", quantile: 1 },
+    });
+    const coldStartNew = computeVibeBreakdown(basePerson, {
+      ...opts,
+      replyPace: { userId: basePerson.id, tier: "new", quantile: 0 },
+    });
+    const warm = computeVibeBreakdown(basePerson, {
+      ...opts,
+      replyPace: { userId: basePerson.id, tier: "warm", quantile: 2 },
+    });
+    const active = computeVibeBreakdown(basePerson, {
+      ...opts,
+      replyPace: { userId: basePerson.id, tier: "active", quantile: 3 },
+    });
+    const fast = computeVibeBreakdown(basePerson, {
+      ...opts,
+      replyPace: { userId: basePerson.id, tier: "fast", quantile: 4 },
+    });
+
+    expect(fast.twoSidedScore).toBeCloseTo(fast.pLike * fast.pReply, 3);
+    expect(fast.pReply).toBeGreaterThan(active.pReply);
+    expect(active.pReply).toBeGreaterThan(warm.pReply);
+    expect(warm.pReply).toBeGreaterThan(steady.pReply);
+    expect(fast.score).toBeGreaterThanOrEqual(steady.score);
+
+    // Cold-start Beta(3, 2) prior protects new users over low-reply accounts
+    expect(getReplyPaceBetaPrior("new")).toEqual(COLD_START_PRIOR);
+    expect(coldStartNew.pReply).toBeGreaterThan(steady.pReply);
+    expect(coldStartNew.twoSidedScore).toBeGreaterThan(steady.twoSidedScore);
+    expect(fast.dimensions.some((d) => d.key === "replyPace")).toBe(true);
+  });
+
+  it("tracks weighted swipe/conversion Beta posteriors idempotently and counts alternating rounds", () => {
+    const target: Person = { ...PEOPLE[2], id: "p-conv-test", tags: ["攝影"], mbti: "INTP", city: "首爾" };
+    let w = normalizePreferenceWeights(undefined);
+    expect(w.conversationSignals).toBe(0);
+
+    w = updatePreferencesFromSwipe(w, target, "like");
+    expect(w.tagBeta["攝影"]).toEqual({ alpha: COLD_START_PRIOR.alpha + 1, beta: COLD_START_PRIOR.beta });
+
+    w = updatePreferencesFromSwipe(w, target, "super");
+    expect(w.tagBeta["攝影"]).toEqual({ alpha: COLD_START_PRIOR.alpha + 3, beta: COLD_START_PRIOR.beta });
+
+    w = updatePreferencesFromSwipe(w, target, "pass");
+    expect(w.tagBeta["攝影"]).toEqual({ alpha: COLD_START_PRIOR.alpha + 3, beta: COLD_START_PRIOR.beta + 1 });
+
+    // Conversion milestones (+3 opened_24h, +5 back_and_forth_3) are idempotent per partner
+    w = updatePreferencesFromConversion(w, target, "opened_24h");
+    w = updatePreferencesFromConversion(w, target, "opened_24h");
+    expect(w.conversationSignals).toBe(1);
+    expect(w.tagBeta["攝影"].alpha).toBe(COLD_START_PRIOR.alpha + 6);
+
+    w = updatePreferencesFromConversion(w, target, "back_and_forth_3");
+    w = updatePreferencesFromConversion(w, target, "back_and_forth_3");
+    expect(w.conversationSignals).toBe(2);
+    expect(w.tagBeta["攝影"].alpha).toBe(COLD_START_PRIOR.alpha + 11);
+
+    expect(
+      countConversationRounds([
+        { mine: true },
+        { mine: true },
+        { mine: true },
+        { mine: true },
+        { mine: true },
+      ]),
+    ).toBe(0);
+    expect(
+      countConversationRounds([
+        { mine: false },
+        { mine: true },
+        { mine: false },
+        { mine: true },
+        { mine: false },
+        { mine: true },
+      ]),
+    ).toBe(3);
+  });
+
+  it("rankPeopleByVibe Thompson Sampling is seeded-reproducible and explores ~15% on slot 0 including cold-start accounts", () => {
+    const candidates: Person[] = [
+      { ...PEOPLE[0], id: "p0", warmth: 95, verified: true, tags: ["咖啡控", "攝影"], mbti: "INFJ", city: "台北" },
+      { ...PEOPLE[1], id: "new-cloud-uuid-1", warmth: 76, verified: false, tags: ["咖啡控"], mbti: "ENFP", city: "台北" },
+      { ...PEOPLE[2], id: "p2", warmth: 70, verified: false, tags: ["閱讀"], mbti: "ESTP", city: "倫敦" },
+    ];
+    const baseOpts = {
+      myTags: ["咖啡控", "攝影"],
+      myMbti: "INFJ",
+      myCity: "台北",
+      weights: DEFAULT_PREFERENCE_WEIGHTS,
+      replyPaceMap: {
+        "new-cloud-uuid-1": { userId: "new-cloud-uuid-1", tier: "new" as const, quantile: 0 as const },
+      },
+      thompsonSampling: true,
+      explorationRate: DEFAULT_EXPLORATION_RATE,
+    };
+
+    const runA1 = rankPeopleByVibe(candidates, { ...baseOpts, seed: 4242 });
+    const runA2 = rankPeopleByVibe(candidates, { ...baseOpts, seed: 4242 });
+    expect(runA1.map((r) => r.person.id)).toEqual(runA2.map((r) => r.person.id));
+    expect(runA1.map((r) => r.breakdown.explored)).toEqual(runA2.map((r) => r.breakdown.explored));
+
+    let slot0ExploredCount = 0;
+    let coldStartExploredToSlot0 = 0;
+    const trials = 400;
+    for (let s = 1; s <= trials; s++) {
+      const ranked = rankPeopleByVibe(candidates, { ...baseOpts, seed: s * 97 });
+      if (ranked[0].breakdown.explored) {
+        slot0ExploredCount += 1;
+        if (ranked[0].person.id === "new-cloud-uuid-1") coldStartExploredToSlot0 += 1;
+      }
+    }
+
+    const rate = slot0ExploredCount / trials;
+    expect(rate).toBeGreaterThanOrEqual(0.09);
+    expect(rate).toBeLessThanOrEqual(0.22);
+    expect(coldStartExploredToSlot0).toBeGreaterThan(0);
+
+    // reserveTopSlot keeps highest twoSidedScore at index 0
+    const reserved = rankPeopleByVibe(candidates, {
+      ...baseOpts,
+      seed: 1,
+      explorationRate: 1,
+      reserveTopSlot: true,
+    });
+    expect(reserved[0].person.id).toBe("p0");
+    expect(reserved[0].breakdown.explored).toBe(false);
   });
 });

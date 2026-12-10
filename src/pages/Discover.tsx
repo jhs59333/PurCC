@@ -1,5 +1,11 @@
 import { useLang, useT, useTx } from "@/lib/i18n";
-import { buildResonanceMap, computeQuizResonance, computeVibeBreakdown } from "@/lib/matching";
+import {
+  buildResonanceMap,
+  computeQuizResonance,
+  DEFAULT_EXPLORATION_RATE,
+  rankPeopleByVibe,
+  type VibeBreakdown,
+} from "@/lib/matching";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
@@ -81,6 +87,7 @@ export default function Discover() {
     quizAnswers,
     quizPersona,
     preferenceWeights,
+    replyPaceByPerson,
     plan,
     dailySwipes,
     recordSwipe,
@@ -97,6 +104,7 @@ export default function Discover() {
   const effectiveTags = myTags.length ? myTags : ME.tags;
   const [history, setHistory] = useState<Person[]>([]);
   const [pinnedTopId, setPinnedTopId] = useState<string | null>(null);
+  const [sessionSeed, setSessionSeed] = useState(() => (Date.now() & 0xffffffff) >>> 0);
   const [drag, setDrag] = useState({ x: 0, y: 0, dragging: false });
   const [match, setMatch] = useState<{ person: Person; isBlind: boolean } | null>(null);
   const [mode, setMode] = useState<Mode>("normal");
@@ -157,32 +165,43 @@ export default function Discover() {
       if (filterTag && !p.tags.includes(filterTag)) return false;
       if (plan === "Premium" && filterMbti && p.mbti !== filterMbti) return false;
       return true;
-    }).map((p) => ({
-      person: p,
-      breakdown: computeVibeBreakdown(p, {
-        myTags: effectiveTags,
-        myMbti: myMbti?.trim() || ME.mbti,
-        myCity: mode === "passport" ? city : (myCity?.trim() || ME.city),
-        weights: preferenceWeights,
-        quizResonance: resonanceMap[p.id],
-      }),
-    }));
+    });
 
-    let sorted: typeof available;
+    const matchOpts = {
+      myTags: effectiveTags,
+      myMbti: myMbti?.trim() || ME.mbti,
+      myCity: mode === "passport" ? city : (myCity?.trim() || ME.city),
+      weights: preferenceWeights,
+      resonanceMap,
+      replyPaceMap: replyPaceByPerson,
+    };
+
+    let sorted: { person: Person; breakdown: VibeBreakdown }[];
     if (mode === "passport") {
-      sorted = [...available].sort((a, b) => {
+      sorted = rankPeopleByVibe(available, matchOpts).sort((a, b) => {
         const aLocal = a.person.city === city ? 1 : 0;
         const bLocal = b.person.city === city ? 1 : 0;
         if (bLocal !== aLocal) return bLocal - aLocal;
-        return b.breakdown.score - a.breakdown.score;
+        return (
+          b.breakdown.twoSidedScore - a.breakdown.twoSidedScore ||
+          b.breakdown.score - a.breakdown.score
+        );
       });
     } else if (prioritizeQuiz && quizAnswers.length === 3) {
-      sorted = [...available].sort((a, b) => {
+      sorted = rankPeopleByVibe(available, matchOpts).sort((a, b) => {
         const rDiff = (resonanceMap[b.person.id] ?? 0) - (resonanceMap[a.person.id] ?? 0);
-        return rDiff !== 0 ? rDiff : b.breakdown.score - a.breakdown.score;
+        return rDiff !== 0
+          ? rDiff
+          : b.breakdown.twoSidedScore - a.breakdown.twoSidedScore ||
+              b.breakdown.score - a.breakdown.score;
       });
     } else {
-      sorted = [...available].sort((a, b) => b.breakdown.score - a.breakdown.score);
+      sorted = rankPeopleByVibe(available, {
+        ...matchOpts,
+        thompsonSampling: mode === "normal" || mode === "blind",
+        explorationRate: DEFAULT_EXPLORATION_RATE,
+        seed: sessionSeed,
+      });
     }
 
     if (pinnedTopId) {
@@ -211,6 +230,8 @@ export default function Discover() {
     city,
     preferenceWeights,
     resonanceMap,
+    replyPaceByPerson,
+    sessionSeed,
     prioritizeQuiz,
     quizAnswers.length,
   ]);
@@ -315,6 +336,7 @@ export default function Discover() {
   const reload = () => {
     resetSwipes();
     setPinnedTopId(null);
+    setSessionSeed((Date.now() & 0xffffffff) >>> 0);
     setVerifiedOnly(false);
     setFilterTag(null);
     setFilterMbti(null);
@@ -623,6 +645,23 @@ export default function Discover() {
                   {mode === "passport" && (
                     <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/55 text-white backdrop-blur border border-white/15">
                       <MapPin className="h-3 w-3 text-primary-glow" /> {tx(top.city)}
+                    </span>
+                  )}
+                  {topBreakdown?.explored && (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-fuchsia-500/80 text-white backdrop-blur font-medium shadow-glow">
+                      <Sparkles className="h-3 w-3" /> {t("新鮮探索", "Explore Pick")}
+                    </span>
+                  )}
+                  {mode !== "blind" &&
+                    (topBreakdown?.replyPaceTier === "fast" ||
+                      topBreakdown?.replyPaceTier === "active") && (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/75 text-white backdrop-blur font-medium">
+                        <Zap className="h-3 w-3" /> {t("回覆活躍", "Fast Replies")}
+                      </span>
+                    )}
+                  {mode !== "blind" && topBreakdown?.replyPaceTier === "new" && (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-amber-500/80 text-white backdrop-blur font-medium">
+                      🌱 {t("新朋友", "New Member")}
                     </span>
                   )}
                   {prioritizeQuiz && topResonance > 0 && (

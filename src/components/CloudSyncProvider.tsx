@@ -5,6 +5,7 @@ import {
   fetchCloudMatchesAndMessages,
   fetchCloudPosts,
   fetchCloudProfile,
+  fetchCloudReplyPaceSignals,
   isCloudConfigured,
   subscribeToCloudFeed,
 } from "@/lib/backend";
@@ -26,6 +27,9 @@ async function syncAllForUser(userId: string, email: string) {
   for (const p of matchesBundle.partnerProfiles) {
     if (!mergedPeopleMap.has(p.id)) mergedPeopleMap.set(p.id, p);
   }
+  const replyPaceByPerson = await fetchCloudReplyPaceSignals(
+    Array.from(mergedPeopleMap.keys()),
+  ).catch(() => ({}));
 
   const soulObj =
     profile?.soul_profile &&
@@ -70,6 +74,7 @@ async function syncAllForUser(userId: string, email: string) {
     matches: matchesBundle.matches,
     matchIdByPerson: matchesBundle.matchIdByPerson,
     messagesByPerson: matchesBundle.messagesByPerson,
+    replyPaceByPerson,
     posts,
   });
 
