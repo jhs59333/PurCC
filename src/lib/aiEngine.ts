@@ -40,35 +40,122 @@ function txStr(s: string, lang: "zh" | "en"): string {
   return lang === "en" ? EN[s] ?? s : s;
 }
 
-let edgeUnavailable = false;
+export const EDGE_COOLDOWN_MS = 30_000;
+export const DEFAULT_EDGE_TIMEOUT_MS = 3200;
+
+let edgeCircuitOpenUntil = 0;
+let edgeHalfOpenProbeInFlight = false;
+
+export function resetEdgeCircuitBreaker(): void {
+  edgeCircuitOpenUntil = 0;
+  edgeHalfOpenProbeInFlight = false;
+}
+
+export function getEdgeCircuitState(now = Date.now()): {
+  state: "closed" | "open" | "half-open";
+  open: boolean;
+  remainingMs: number;
+} {
+  if (edgeCircuitOpenUntil === 0) {
+    return { state: "closed", open: false, remainingMs: 0 };
+  }
+  const remainingMs = Math.max(0, edgeCircuitOpenUntil - now);
+  if (remainingMs > 0) {
+    return { state: "open", open: true, remainingMs };
+  }
+  return { state: "half-open", open: false, remainingMs: 0 };
+}
+
+function tripEdgeCircuit(now = Date.now()): void {
+  edgeCircuitOpenUntil = now + EDGE_COOLDOWN_MS;
+}
 
 async function invokeEdgeWithTimeout<T>(
   fnName: string,
   body: Record<string, unknown>,
-  timeoutMs = 3200,
+  options?: {
+    timeoutMs?: number;
+    validate?: (data: T) => boolean;
+  },
 ): Promise<T | null> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_EDGE_TIMEOUT_MS;
+  const validate = options?.validate;
   // Never throw or stall static/offline demos when Edge Functions aren't deployed or reachable.
   if (typeof window === "undefined") return null;
-  if (edgeUnavailable || import.meta.env.VITE_ENABLE_EDGE_REPLY !== "true") {
+  if (import.meta.env.VITE_ENABLE_EDGE_REPLY !== "true") {
     return null;
   }
   if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) {
     return null;
   }
-  try {
-    const invokePromise = supabase.functions.invoke<T>(fnName, { body });
-    const timeoutPromise = new Promise<null>((resolve) =>
-      window.setTimeout(() => resolve(null), timeoutMs),
-    );
-    const res = await Promise.race([invokePromise, timeoutPromise]);
-    if (!res || res.error || !res.data) {
-      edgeUnavailable = true;
+
+  const now = Date.now();
+  let isHalfOpenProbe = false;
+  if (edgeCircuitOpenUntil > 0) {
+    if (now < edgeCircuitOpenUntil) {
       return null;
     }
+    if (edgeHalfOpenProbeInFlight) {
+      return null;
+    }
+    isHalfOpenProbe = true;
+    edgeHalfOpenProbeInFlight = true;
+  }
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timerId: number | undefined;
+  let timedOut = false;
+
+  try {
+    const invokePromise = supabase.functions
+      .invoke<T>(fnName, {
+        body,
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      .catch(() => null);
+
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timerId = window.setTimeout(() => {
+        timedOut = true;
+        controller?.abort();
+        resolve(null);
+      }, Math.max(0, timeoutMs));
+    });
+
+    const res = await Promise.race([invokePromise, timeoutPromise]);
+    const isPlainObject =
+      res?.data !== null &&
+      typeof res?.data === "object" &&
+      !Array.isArray(res?.data);
+    const hasPayloadError =
+      isPlainObject &&
+      "error" in (res.data as Record<string, unknown>) &&
+      Boolean((res.data as { error?: unknown }).error);
+
+    if (
+      timedOut ||
+      !res ||
+      res.error ||
+      !isPlainObject ||
+      hasPayloadError ||
+      (validate && !validate(res.data))
+    ) {
+      tripEdgeCircuit();
+      return null;
+    }
+
+    edgeCircuitOpenUntil = 0;
     return res.data;
   } catch {
-    edgeUnavailable = true;
+    tripEdgeCircuit();
     return null;
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+    if (isHalfOpenProbe) {
+      edgeHalfOpenProbeInFlight = false;
+    }
   }
 }
 
@@ -250,35 +337,50 @@ export async function generateChatSuggestions(args: {
   const { person, myTags, messages, lang } = args;
   const edge = await invokeEdgeWithTimeout<{
     suggestions?: { style?: string; label?: string; text?: string }[];
-  }>("generate-reply", {
-    mode: "suggestions",
-    person,
-    myTags,
-    messages: messages.slice(-6),
-    lang,
-  });
+  }>(
+    "generate-reply",
+    {
+      mode: "suggestions",
+      person,
+      myTags,
+      messages: messages.slice(-6),
+      lang,
+    },
+    {
+      validate: (data) =>
+        Array.isArray(data.suggestions) &&
+        data.suggestions.length >= 3 &&
+        data.suggestions
+          .slice(0, 3)
+          .every((s) => typeof s?.text === "string" && s.text.trim().length > 0),
+    },
+  );
 
   if (edge?.suggestions?.length) {
+    const defaultStyles: AISuggestion["style"][] = ["sincere", "playful", "deep"];
     const mapped: AISuggestion[] = edge.suggestions.slice(0, 3).map((s, idx) => {
       const style: AISuggestion["style"] =
-        s.style === "playful" || s.style === "deep" ? s.style : "sincere";
+        s.style === "sincere" || s.style === "playful" || s.style === "deep"
+          ? s.style
+          : defaultStyles[idx];
       const labelZh = style === "playful" ? "微幽默" : style === "deep" ? "深入話題" : "真誠";
       const labelEn = style === "playful" ? "Playful" : style === "deep" ? "Deep topic" : "Sincere";
+      const customLabel = typeof s.label === "string" ? s.label.trim() : "";
       return {
         id: `edge_${idx}_${Date.now()}`,
         style,
-        labelZh: s.label || labelZh,
-        labelEn: s.label || labelEn,
-        text: String(s.text ?? ""),
+        labelZh: customLabel || labelZh,
+        labelEn: customLabel || labelEn,
+        text: String(s.text ?? "").trim(),
       };
     });
-    if (mapped.every((m) => m.text.trim().length > 0)) {
+    if (mapped.length === 3 && mapped.every((m) => m.text.length > 0)) {
       return { items: mapped, source: "edge" };
     }
   }
 
   const common = person.tags.filter((t) => myTags.includes(t));
-  const sharedTag = txStr(common[0] ?? person.tags[0], lang);
+  const sharedTag = txStr(common[0] ?? person.tags[0] ?? "生活", lang);
   const pName = txStr(person.name, lang);
   const pCity = txStr(person.city, lang);
   const promptAns = txStr(person.prompt.a, lang);
@@ -330,14 +432,20 @@ export async function generatePersonaReply(args: {
   lang: "zh" | "en";
 }): Promise<{ reply: string; source: "edge" | "local" }> {
   const { person, userText, messages, myTags, lang } = args;
-  const edge = await invokeEdgeWithTimeout<{ reply?: string }>("generate-reply", {
-    mode: "reply",
-    person,
-    userText,
-    messages: messages.slice(-6),
-    myTags,
-    lang,
-  });
+  const edge = await invokeEdgeWithTimeout<{ reply?: string }>(
+    "generate-reply",
+    {
+      mode: "reply",
+      person,
+      userText,
+      messages: messages.slice(-6),
+      myTags,
+      lang,
+    },
+    {
+      validate: (data) => typeof data.reply === "string" && data.reply.trim().length > 0,
+    },
+  );
   if (edge?.reply && edge.reply.trim()) {
     return { reply: edge.reply.trim(), source: "edge" };
   }
@@ -350,7 +458,7 @@ export async function generatePersonaReply(args: {
   );
 
   const common = person.tags.filter((t) => myTags.includes(t));
-  const tag = txStr(common[0] ?? person.tags[0], lang);
+  const tag = txStr(common[0] ?? person.tags[0] ?? "生活", lang);
   const city = txStr(person.city, lang);
   const promptA = txStr(person.prompt.a, lang);
   const bio = txStr(person.bio, lang);
@@ -385,24 +493,67 @@ export async function generateAgentSimulation(args: {
   lang: "zh" | "en";
 }): Promise<AgentSimulationResult> {
   const { person, myNickname, myTags, myBio, soulProfile, lang } = args;
-  const edge = await invokeEdgeWithTimeout<Omit<AgentSimulationResult, "source">>("generate-reply", {
-    mode: "simulation",
-    person,
-    myNickname,
-    myTags,
-    myBio,
-    soulProfile,
-    lang,
-  });
+  const sanitizeSimTurns = (
+    rawTurns: unknown,
+  ): { speaker: "me" | "them"; text: string }[] => {
+    if (!Array.isArray(rawTurns)) return [];
+    return rawTurns
+      .slice(0, 6)
+      .map((turn, idx) => {
+        if (!turn || typeof turn !== "object") return null;
+        const rec = turn as { speaker?: unknown; text?: unknown };
+        const text = typeof rec.text === "string" ? rec.text.trim() : "";
+        if (!text) return null;
+        const speaker: "me" | "them" =
+          rec.speaker === "me" || rec.speaker === "them"
+            ? rec.speaker
+            : idx % 2 === 0 ? "me" : "them";
+        return { speaker, text };
+      })
+      .filter((t): t is { speaker: "me" | "them"; text: string } => t !== null);
+  };
 
-  if (edge?.turns?.length && edge.opener) {
-    return {
-      turns: edge.turns.slice(0, 6),
-      sparks: Array.isArray(edge.sparks) && edge.sparks.length ? edge.sparks.slice(0, 2) : [],
-      watchOut: edge.watchOut || "",
-      opener: edge.opener,
-      source: "edge",
-    };
+  const edge = await invokeEdgeWithTimeout<Omit<AgentSimulationResult, "source">>(
+    "generate-reply",
+    {
+      mode: "simulation",
+      person,
+      myNickname,
+      myTags,
+      myBio,
+      soulProfile,
+      lang,
+    },
+    {
+      validate: (data) =>
+        sanitizeSimTurns(data.turns).length >= 2 &&
+        typeof data.opener === "string" &&
+        data.opener.trim().length > 0,
+    },
+  );
+
+  if (edge) {
+    const validTurns = sanitizeSimTurns(edge.turns);
+    const cleanOpener = typeof edge.opener === "string" ? edge.opener.trim() : "";
+    if (validTurns.length >= 2 && cleanOpener) {
+      const cleanSparks = Array.isArray(edge.sparks)
+        ? Array.from(
+            new Set(
+              edge.sparks
+                .filter((s): s is string => typeof s === "string")
+                .map((s) => s.trim())
+                .filter(Boolean),
+            ),
+          ).slice(0, 2)
+        : [];
+      return {
+        turns: validTurns,
+        sparks: cleanSparks,
+        watchOut: typeof edge.watchOut === "string" ? edge.watchOut.trim() : "",
+        opener: cleanOpener,
+        source: "edge",
+      };
+    }
   }
 
   const pName = txStr(person.name, lang);
@@ -410,8 +561,8 @@ export async function generateAgentSimulation(args: {
   const pBio = txStr(person.bio, lang);
   const pPromptA = txStr(person.prompt.a, lang);
   const common = person.tags.filter((t) => myTags.includes(t));
-  const shared = txStr(common[0] ?? person.tags[0], lang);
-  const second = txStr(common[1] ?? person.tags[1] ?? person.tags[0], lang);
+  const shared = txStr(common[0] ?? person.tags[0] ?? "生活", lang);
+  const second = txStr(common[1] ?? person.tags[1] ?? person.tags[0] ?? "日常", lang);
   const meName = myNickname || (lang === "en" ? "Me" : "我");
 
   if (lang === "en") {

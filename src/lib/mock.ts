@@ -34,6 +34,13 @@ export const ALL_TAGS = [
 
 export const CITIES = ["台北","東京","首爾","紐約","倫敦","巴黎","曼谷","新加坡","柏林"];
 
+export const ALL_MBTI = [
+  "INFJ","INFP","ENFJ","ENFP",
+  "INTJ","INTP","ENTJ","ENTP",
+  "ISFJ","ISFP","ESFJ","ESFP",
+  "ISTJ","ISTP","ESTJ","ESTP",
+];
+
 const palette = ["from-violet-400 to-fuchsia-400","from-pink-400 to-rose-400","from-indigo-400 to-purple-400","from-amber-300 to-pink-400","from-emerald-300 to-cyan-400","from-sky-400 to-violet-400"];
 const avatars = ["🌸","🦊","🌙","☕️","🎨","🍓","🪐","🐱","🍃","🎧","🌊","🍷"];
 
@@ -68,6 +75,7 @@ export const ME = {
   name: "我",
   age: 25,
   mbti: "INFJ",
+  city: "台北",
   warmth: 82,
   trust: 91,
   tags: ["咖啡控","旅行","攝影","音樂","看展"],

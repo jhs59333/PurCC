@@ -1,5 +1,5 @@
 import { useT, useTx } from "@/lib/i18n";
-import { computeVibeBreakdown } from "@/lib/matching";
+import { computeQuizResonance, computeVibeBreakdown } from "@/lib/matching";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { ME, PEOPLE } from "@/lib/mock";
@@ -12,16 +12,17 @@ export default function PersonProfile() {
   const t = useT();
   const { id } = useParams();
   const nav = useNavigate();
-  const { tags: myTags, preferenceWeights, matches, cloudPeople } = useApp();
+  const { mbti, city, tags: myTags, preferenceWeights, matches, cloudPeople, quizAnswers } = useApp();
   const person = mergePeople(cloudPeople).find((p) => p.id === id) ?? PEOPLE[0];
   const match = matches.find((m) => m.personId === person.id);
   const blindLocked = !!match?.isBlind && (match.blindMessagesCount ?? 0) < 5;
 
   const breakdown = computeVibeBreakdown(person, {
     myTags: myTags.length ? myTags : ME.tags,
-    myMbti: ME.mbti,
-    myCity: "台北",
+    myMbti: mbti?.trim() || ME.mbti,
+    myCity: city?.trim() || ME.city,
     weights: preferenceWeights,
+    quizResonance: quizAnswers.length === 3 ? computeQuizResonance(person, quizAnswers) : undefined,
   });
 
   return (

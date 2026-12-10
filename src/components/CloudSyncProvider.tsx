@@ -49,6 +49,8 @@ async function syncAllForUser(userId: string, email: string) {
 
   useApp.getState().hydrateFromCloud({
     nickname: profile?.nickname || undefined,
+    mbti: profile?.mbti?.trim() || undefined,
+    city: profile?.city?.trim() || undefined,
     bio: profile?.bio || undefined,
     tags: profile?.tags?.length ? profile.tags : undefined,
     avatarDataUrl: profile?.avatar_url ?? undefined,

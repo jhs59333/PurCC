@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { PEOPLE } from "@/lib/mock";
 import { useApp } from "@/lib/store";
 
 describe("PurCC useApp store", () => {
@@ -127,6 +128,8 @@ describe("PurCC useApp store", () => {
     useApp.getState().setStage("app");
     useApp.getState().setNickname("PurCCer");
     useApp.getState().setBio("Keep my bio");
+    useApp.getState().setMbti("ENFP");
+    useApp.getState().setCity("東京");
     useApp.getState().toggleBlock("p2");
     useApp.getState().recordSwipe("p8", "pass");
     useApp.getState().activateBoost();
@@ -137,11 +140,48 @@ describe("PurCC useApp store", () => {
     expect(state.stage).toBe("app");
     expect(state.nickname).toBe("PurCCer");
     expect(state.bio).toBe("Keep my bio");
+    expect(state.mbti).toBe("ENFP");
+    expect(state.city).toBe("東京");
     expect(state.blocked).toEqual([]);
     expect(state.swiped).toEqual({});
     expect(state.boostUntil).toBeNull();
     expect(state.matches.length).toBe(4);
     expect(state.preferenceWeights.totalSwipes).toBe(0);
     expect(state.dailySwipes.count).toBe(0);
+  });
+
+  it("hydrateFromCloud updates user mbti and city when present and ignores blank values", () => {
+    useApp.getState().hydrateFromCloud({ mbti: "ENTJ", city: "倫敦" });
+    expect(useApp.getState().mbti).toBe("ENTJ");
+    expect(useApp.getState().city).toBe("倫敦");
+
+    useApp.getState().hydrateFromCloud({ mbti: "   ", city: "" });
+    useApp.getState().setMbti("   ");
+    useApp.getState().setCity("");
+    expect(useApp.getState().mbti).toBe("ENTJ");
+    expect(useApp.getState().city).toBe("倫敦");
+  });
+
+  it("recordSwipe and agentGreetPerson resolve cloud UUID users for Bayesian learning and notifications", () => {
+    const cloudUuid = "550e8400-e29b-41d4-a716-446655440000";
+    useApp.getState().setCloudPeople([
+      {
+        ...PEOPLE[0],
+        id: cloudUuid,
+        name: "CloudMina",
+        city: "柏林",
+        mbti: "ENTP",
+        tags: ["攝影", "看展"],
+      },
+    ]);
+
+    useApp.getState().recordSwipe(cloudUuid, "like", { forceMatch: true });
+    const afterSwipe = useApp.getState();
+    expect(afterSwipe.preferenceWeights.cityAffinity["柏林"]).toBeGreaterThan(0);
+    expect(afterSwipe.preferenceWeights.mbtiAffinity["ENTP"]).toBeGreaterThan(0);
+    expect(afterSwipe.notifications[0].text).toContain("CloudMina");
+
+    useApp.getState().agentGreetPerson(cloudUuid, "嗨 CloudMina！");
+    expect(useApp.getState().notifications[0].text).toContain("CloudMina");
   });
 });

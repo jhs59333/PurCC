@@ -37,6 +37,53 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+/**
+ * Deterministic 32-bit FNV-1a hash with avalanche mixing so both short mock IDs ("p0")
+ * and 36-char cloud UUIDs produce well-distributed unsigned 32-bit seeds without float overflow.
+ */
+export function hashPersonId(id: string): number {
+  const input = String(id ?? "");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+export function computeQuizResonance(
+  person: Pick<Person, "id" | "warmth">,
+  answers: number[],
+): number {
+  if (answers.length !== 3) return 0;
+  const seed = hashPersonId(person.id);
+  const q0 = seed & 3;
+  const q1 = (seed >>> 2) & 3;
+  const q2 = (seed >>> 4) & 3;
+  const matchScore =
+    (answers[0] === q0 ? 1 : 0) +
+    (answers[1] === q1 ? 1 : 0) +
+    (answers[2] === q2 ? 1 : 0);
+  return clamp(matchScore + (person.warmth >= 85 ? 1 : 0), 1, 3);
+}
+
+export function buildResonanceMap(
+  people: Pick<Person, "id" | "warmth">[],
+  answers: number[],
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  if (answers.length !== 3) return map;
+  for (const p of people) {
+    map[p.id] = computeQuizResonance(p, answers);
+  }
+  return map;
+}
+
 function updateAffinity(current: number | undefined, delta: number): number {
   return Number(clamp((current ?? 0) + delta, -1, 1).toFixed(3));
 }
@@ -71,15 +118,17 @@ export function updatePreferencesFromSwipe(
 }
 
 function computeMbtiCompatibility(a: string, b: string): number {
-  if (!a || !b || a.length < 4 || b.length < 4) return 75;
+  const normA = a?.trim().toUpperCase() ?? "";
+  const normB = b?.trim().toUpperCase() ?? "";
+  if (normA.length < 4 || normB.length < 4) return 75;
   let score = 64;
   // Shared intuition/sensing (N/S) & feeling/thinking (F/T) drives communication resonance
-  if (a[1] === b[1]) score += 14;
-  if (a[2] === b[2]) score += 10;
+  if (normA[1] === normB[1]) score += 14;
+  if (normA[2] === normB[2]) score += 10;
   // Complementary E/I & J/P often creates balanced chemistry
-  if (a[0] !== b[0]) score += 6;
+  if (normA[0] !== normB[0]) score += 6;
   else score += 3;
-  if (a[3] !== b[3]) score += 4;
+  if (normA[3] !== normB[3]) score += 4;
   else score += 2;
   return clamp(score, 58, 98);
 }
@@ -95,8 +144,8 @@ export function computeVibeBreakdown(
   },
 ): VibeBreakdown {
   const myTags = opts.myTags ?? [];
-  const myMbti = opts.myMbti ?? "INFJ";
-  const myCity = opts.myCity ?? "台北";
+  const myMbti = opts.myMbti?.trim() || "INFJ";
+  const myCity = opts.myCity?.trim() || "台北";
   const weights = opts.weights ?? DEFAULT_PREFERENCE_WEIGHTS;
 
   const mySet = new Set(myTags);

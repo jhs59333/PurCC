@@ -1,5 +1,5 @@
 import { useLang, useT, useTx } from "@/lib/i18n";
-import { computeVibeBreakdown } from "@/lib/matching";
+import { buildResonanceMap, computeQuizResonance, computeVibeBreakdown } from "@/lib/matching";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
@@ -61,16 +61,6 @@ function computeQuizPersona(answers: number[]): (typeof PERSONAS)[number] {
   return PERSONAS[sum % PERSONAS.length];
 }
 
-function computeResonance(person: Person, answers: number[]): number {
-  if (answers.length < 3) return 0;
-  const idx = parseInt(person.id.replace(/\D/g, ""), 10) || 0;
-  const matchScore =
-    (answers[0] === idx % 4 ? 1 : 0) +
-    (answers[1] === (idx + 1) % 4 ? 1 : 0) +
-    (answers[2] === (idx + 2) % 4 ? 1 : 0);
-  return Math.max(1, Math.min(3, matchScore + (person.warmth >= 85 ? 1 : 0)));
-}
-
 export default function Discover() {
   const tx = useTx();
   const t = useT();
@@ -81,6 +71,8 @@ export default function Discover() {
     authMode,
     cloudUserId,
     cloudPeople,
+    mbti: myMbti,
+    city: myCity,
     tags: myTags,
     blocked,
     swiped,
@@ -108,7 +100,7 @@ export default function Discover() {
   const [drag, setDrag] = useState({ x: 0, y: 0, dragging: false });
   const [match, setMatch] = useState<{ person: Person; isBlind: boolean } | null>(null);
   const [mode, setMode] = useState<Mode>("normal");
-  const [city, setCity] = useState("台北");
+  const [city, setCity] = useState(() => myCity?.trim() || ME.city);
   const [draftAnswers, setDraftAnswers] = useState<number[]>(() =>
     quizAnswers.length === 3 ? quizAnswers : [],
   );
@@ -152,15 +144,10 @@ export default function Discover() {
     };
   }, []);
 
-  const resonanceMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    if (quizAnswers.length === 3) {
-      for (const p of allPeople) {
-        map[p.id] = computeResonance(p, quizAnswers);
-      }
-    }
-    return map;
-  }, [quizAnswers, allPeople]);
+  const resonanceMap = useMemo(
+    () => buildResonanceMap(allPeople, quizAnswers),
+    [quizAnswers, allPeople],
+  );
 
   const rankedItems = useMemo(() => {
     const available = allPeople.filter((p) => {
@@ -174,8 +161,8 @@ export default function Discover() {
       person: p,
       breakdown: computeVibeBreakdown(p, {
         myTags: effectiveTags,
-        myMbti: ME.mbti,
-        myCity: mode === "passport" ? city : "台北",
+        myMbti: myMbti?.trim() || ME.mbti,
+        myCity: mode === "passport" ? city : (myCity?.trim() || ME.city),
         weights: preferenceWeights,
         quizResonance: resonanceMap[p.id],
       }),
@@ -218,6 +205,8 @@ export default function Discover() {
     filterMbti,
     plan,
     effectiveTags,
+    myMbti,
+    myCity,
     mode,
     city,
     preferenceWeights,
@@ -517,6 +506,7 @@ export default function Discover() {
 
           {mode === "quiz" ? (
             <QuizCard
+              people={allPeople.filter((p) => !blocked.includes(p.id))}
               answers={draftAnswers}
               personaKey={quizPersona}
               onAnswer={answerQuiz}
@@ -868,12 +858,14 @@ export default function Discover() {
 }
 
 function QuizCard({
+  people,
   answers,
   personaKey,
   onAnswer,
   onReset,
   onExplore,
 }: {
+  people: Person[];
   answers: number[];
   personaKey: string | null;
   onAnswer: (idx: number) => void;
@@ -887,8 +879,9 @@ function QuizCard({
 
   if (done) {
     const persona = PERSONAS.find((p) => p.key === personaKey) ?? computeQuizPersona(answers);
-    const topMatches = [...PEOPLE]
-      .map((p) => ({ person: p, score: computeResonance(p, answers) }))
+    const pool = people.length ? people : PEOPLE;
+    const topMatches = [...pool]
+      .map((p) => ({ person: p, score: computeQuizResonance(p, answers) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
 

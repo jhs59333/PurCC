@@ -1,6 +1,6 @@
 import { useLang, useT, useTx } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/imageUpload";
-import { rankPeopleByVibe } from "@/lib/matching";
+import { buildResonanceMap, rankPeopleByVibe } from "@/lib/matching";
 import {
   generateAgentSimulation,
   refreshSoulProfile,
@@ -39,6 +39,8 @@ export default function Agent() {
     cloudUserId,
     cloudPeople,
     nickname,
+    mbti,
+    city,
     tags: myTags,
     bio,
     blocked,
@@ -58,6 +60,8 @@ export default function Agent() {
 
   const allPeople = useMemo(() => mergePeople(cloudPeople), [cloudPeople]);
   const effectiveTags = myTags.length ? myTags : ME.tags;
+  const effectiveMbti = mbti?.trim() || ME.mbti;
+  const effectiveCity = city?.trim() || ME.city;
   const [logs, setLogs] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [openSoul, setOpenSoul] = useState(true);
@@ -95,31 +99,21 @@ export default function Agent() {
     [posts],
   );
 
-  const resonanceMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    if (quizAnswers.length === 3) {
-      for (const p of allPeople) {
-        const idx = parseInt(p.id.replace(/\D/g, ""), 10) || 0;
-        const m =
-          (quizAnswers[0] === idx % 4 ? 1 : 0) +
-          (quizAnswers[1] === (idx + 1) % 4 ? 1 : 0) +
-          (quizAnswers[2] === (idx + 2) % 4 ? 1 : 0);
-        map[p.id] = Math.max(1, Math.min(3, m));
-      }
-    }
-    return map;
-  }, [quizAnswers, allPeople]);
+  const resonanceMap = useMemo(
+    () => buildResonanceMap(allPeople, quizAnswers),
+    [quizAnswers, allPeople],
+  );
 
   const rankedRecs = useMemo(() => {
     const candidates = allPeople.filter((p) => !blocked.includes(p.id));
     return rankPeopleByVibe(candidates, {
       myTags: effectiveTags,
-      myMbti: ME.mbti,
-      myCity: "台北",
+      myMbti: effectiveMbti,
+      myCity: effectiveCity,
       weights: preferenceWeights,
       resonanceMap,
     }).slice(0, 3);
-  }, [allPeople, blocked, effectiveTags, preferenceWeights, resonanceMap]);
+  }, [allPeople, blocked, effectiveTags, effectiveMbti, effectiveCity, preferenceWeights, resonanceMap]);
 
   const run = () => {
     setRunning(true);
@@ -176,8 +170,8 @@ export default function Agent() {
     const best = Object.entries(preferenceWeights.cityAffinity)
       .filter(([, v]) => v > 0)
       .sort((a, b) => b[1] - a[1])[0]?.[0];
-    return best ? tx(best) : tx("台北");
-  }, [preferenceWeights.cityAffinity, tx]);
+    return best ? tx(best) : tx(effectiveCity);
+  }, [preferenceWeights.cityAffinity, effectiveCity, tx]);
 
   const openSoulEditor = () => {
     setSoulDraft(soulProfile);
@@ -238,7 +232,7 @@ export default function Agent() {
       return;
     }
     const common = person.tags.filter((tag) => effectiveTags.includes(tag));
-    const shared = tx(common[0] ?? person.tags[0]);
+    const shared = tx(common[0] ?? person.tags[0] ?? "生活");
     const opener =
       lang === "en"
         ? `Hi ${tx(person.name)}! My DELULU noticed we both love ${shared} — "${tx(person.prompt.a)}" made me smile 💜`
@@ -592,8 +586,8 @@ export default function Agent() {
                         ✨ {t("Vibe Check 共鳴報告", "Vibe Check Report")}
                       </p>
                       <ul className="text-xs space-y-1">
-                        {simResult.sparks.map((sp) => (
-                          <li key={sp}>💜 {sp}</li>
+                        {simResult.sparks.map((sp, idx) => (
+                          <li key={`${idx}-${sp}`}>💜 {sp}</li>
                         ))}
                       </ul>
                       {simResult.watchOut && (

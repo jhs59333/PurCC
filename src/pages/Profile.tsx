@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { ME, ALL_TAGS } from "@/lib/mock";
+import { ME, ALL_MBTI, ALL_TAGS, CITIES } from "@/lib/mock";
 import { mergePeople, useApp } from "@/lib/store";
 import { compressImageToDataUrl } from "@/lib/imageUpload";
 import {
@@ -54,6 +54,8 @@ export default function Profile() {
     cloudPeople,
     wallet,
     nickname,
+    mbti,
+    city,
     tags: myTags,
     bio,
     avatarDataUrl,
@@ -64,6 +66,8 @@ export default function Profile() {
     plan,
     verified,
     verifiedAt,
+    setMbti,
+    setCity,
     setTags,
     setBio,
     setAvatarDataUrl,
@@ -80,6 +84,10 @@ export default function Profile() {
 
   const allPeople = mergePeople(cloudPeople);
   const tags = myTags.length ? myTags : ME.tags;
+  const effectiveMbti = mbti?.trim().toUpperCase() || ME.mbti;
+  const effectiveCity = city?.trim() || ME.city;
+  const mbtiOptions = ALL_MBTI.includes(effectiveMbti) ? ALL_MBTI : [effectiveMbti, ...ALL_MBTI];
+  const cityOptions = CITIES.includes(effectiveCity) ? CITIES : [effectiveCity, ...CITIES];
   const [editing, setEditing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [showAI, setShowAI] = useState(false);
@@ -115,7 +123,7 @@ export default function Profile() {
 
   const handleToggleEdit = () => {
     if (editing) {
-      syncProfilePatch({ bio, tags });
+      syncProfilePatch({ bio, tags, mbti: effectiveMbti, city: effectiveCity });
     }
     setEditing(!editing);
   };
@@ -289,7 +297,8 @@ export default function Profile() {
                   <span className="text-base text-muted-foreground">· {ME.age}</span>
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {ME.mbti} · {t("信任", "Trust")} {trustScore}
+                  {effectiveMbti}
+                  {privacy.showCity ? ` · ${tx(effectiveCity)}` : ""} · {t("信任", "Trust")} {trustScore}
                 </p>
               </div>
               <WarmthRing value={ME.warmth} size={56} stroke={5} />
@@ -364,6 +373,48 @@ export default function Profile() {
                 <p className="text-sm whitespace-pre-wrap">{tx(bio)}</p>
               )}
             </div>
+            {editing && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-xs text-muted-foreground block mb-1">MBTI</label>
+                  <select
+                    aria-label="MBTI"
+                    value={effectiveMbti}
+                    onChange={(e) => {
+                      setMbti(e.target.value);
+                      syncProfilePatch({ mbti: e.target.value });
+                    }}
+                    className="w-full bg-input rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/40"
+                  >
+                    {mbtiOptions.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground block mb-1">
+                    {t("所在城市", "City")}
+                  </label>
+                  <select
+                    aria-label={t("所在城市", "City")}
+                    value={effectiveCity}
+                    onChange={(e) => {
+                      setCity(e.target.value);
+                      syncProfilePatch({ city: e.target.value });
+                    }}
+                    className="w-full bg-input rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/40"
+                  >
+                    {cityOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {tx(c)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
             <div>
               <p className="text-xs text-muted-foreground mb-2">{t("喜好", "Interests")}</p>
               <div className="flex flex-wrap gap-1.5">

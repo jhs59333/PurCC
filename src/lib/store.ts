@@ -92,10 +92,10 @@ function genId(prefix: string) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function buildSeededGreeting(personId: string): string {
-  const person = PEOPLE.find((p) => p.id === personId);
+function buildSeededGreeting(personId: string, cloudPeople: Person[] = []): string {
+  const person = mergePeople(cloudPeople).find((p) => p.id === personId);
   if (!person) return "嗨！很高興認識你 👋";
-  const tag = person.tags[0];
+  const tag = person.tags[0] ?? "聊天";
   return `嗨！很高興配對成功 👋 我最近「${person.prompt.a}」，你也喜歡${tag}嗎？`;
 }
 
@@ -275,6 +275,8 @@ function createInitialState() {
     stage: "wallet" as Stage,
     wallet: null as { name: string; address: string } | null,
     nickname: "",
+    mbti: ME.mbti,
+    city: ME.city,
     tags: [] as string[],
     photos: 0,
     bio: ME.bio,
@@ -293,6 +295,8 @@ function createInitialState() {
 
 export type CloudHydratePayload = {
   nickname?: string;
+  mbti?: string;
+  city?: string;
   bio?: string;
   tags?: string[];
   avatarDataUrl?: string | null;
@@ -323,6 +327,8 @@ export type State = ReturnType<typeof createInitialState> & {
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
   setNickname: (n: string) => void;
+  setMbti: (mbti: string) => void;
+  setCity: (city: string) => void;
   setTags: (t: string[]) => void;
   setPhotos: (n: number) => void;
   setBio: (bio: string) => void;
@@ -399,6 +405,14 @@ export const useApp = create<State>()(
       hydrateFromCloud: (payload) =>
         set((s) => ({
           nickname: payload.nickname !== undefined ? payload.nickname : s.nickname,
+          mbti:
+            typeof payload.mbti === "string" && payload.mbti.trim()
+              ? payload.mbti.trim()
+              : s.mbti,
+          city:
+            typeof payload.city === "string" && payload.city.trim()
+              ? payload.city.trim()
+              : s.city,
           bio: payload.bio !== undefined ? payload.bio : s.bio,
           tags: payload.tags !== undefined ? payload.tags : s.tags,
           avatarDataUrl:
@@ -463,6 +477,10 @@ export const useApp = create<State>()(
       setStage: (stage) => set({ stage }),
       setWallet: (wallet) => set({ wallet }),
       setNickname: (nickname) => set({ nickname }),
+      setMbti: (mbti) =>
+        set((s) => ({ mbti: mbti.trim() ? mbti.trim() : s.mbti })),
+      setCity: (city) =>
+        set((s) => ({ city: city.trim() ? city.trim() : s.city })),
       setTags: (tags) => set({ tags }),
       setPhotos: (photos) => set({ photos }),
       setBio: (bio) => set({ bio }),
@@ -495,7 +513,7 @@ export const useApp = create<State>()(
       agentGreetPerson: (personId, opener) => {
         const state = get();
         const now = Date.now();
-        const person = PEOPLE.find((p) => p.id === personId);
+        const person = mergePeople(state.cloudPeople).find((p) => p.id === personId);
         const alreadyMatched = state.matches.some((m) => m.personId === personId);
         const prevMsgs = state.messagesByPerson[personId] ?? [];
         const msg: ChatMsg = {
@@ -606,7 +624,7 @@ export const useApp = create<State>()(
       recordSwipe: (personId, kind, opts) => {
         const now = Date.now();
         const state = get();
-        const person = PEOPLE.find((p) => p.id === personId);
+        const person = mergePeople(state.cloudPeople).find((p) => p.id === personId);
         const today = todayDateKey();
         const nextDaily = {
           date: today,
@@ -654,7 +672,7 @@ export const useApp = create<State>()(
           : [
               {
                 id: genId("msg"),
-                text: buildSeededGreeting(personId),
+                text: buildSeededGreeting(personId, state.cloudPeople),
                 mine: false,
                 createdAt: now,
               },
@@ -885,6 +903,14 @@ export const useApp = create<State>()(
           posts: Array.isArray(persisted.posts) ? persisted.posts : currentState.posts,
           dailySwipes: persisted.dailySwipes ?? currentState.dailySwipes,
           bio: typeof persisted.bio === "string" ? persisted.bio : currentState.bio,
+          mbti:
+            typeof persisted.mbti === "string" && persisted.mbti.trim()
+              ? persisted.mbti
+              : currentState.mbti,
+          city:
+            typeof persisted.city === "string" && persisted.city.trim()
+              ? persisted.city
+              : currentState.city,
           plan: persisted.plan ?? currentState.plan,
         };
       },
