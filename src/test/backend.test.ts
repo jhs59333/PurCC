@@ -5,6 +5,7 @@ import {
   isCloudConfigured,
   mapMessageRow,
   profileRowToPerson,
+  subscribeToIcebreakerChannel,
 } from "@/lib/backend";
 import { mergePeople, useApp } from "@/lib/store";
 import { PEOPLE } from "@/lib/mock";
@@ -64,6 +65,7 @@ describe("PurCC Supabase backend & dual-mode store", () => {
         loved: true,
         audio_url: null,
         audio_sec: null,
+        card_payload: null,
         post_quote: { postId: "po1", author: "小雨", text: "午安" },
         read_at: new Date().toISOString(),
         created_at: new Date().toISOString(),
@@ -174,5 +176,90 @@ describe("PurCC Supabase backend & dual-mode store", () => {
       error: { message: "permission denied" },
     } as never);
     expect(await fetchCloudReplyPaceSignals(["uuid-fast"])).toEqual({});
+  });
+
+  it("mapMessageRow resolves card_payload choice perspective and subscribeToIcebreakerChannel uses Private Channel", () => {
+    const rawCard = {
+      version: 1,
+      cardId: "ice_1",
+      context: "blind_1",
+      question: "週五晚上想去哪？",
+      optionA: "爵士酒吧",
+      optionB: "書店看展",
+      myChoice: "A",
+      partnerChoice: "B",
+      revealed: true,
+      aiCommentary: "反差火花 ✨",
+      source: "local",
+      createdAt: 1700000000000,
+    };
+
+    const incomingRow = {
+      id: "msg-card-1",
+      match_id: "match-uuid-1",
+      sender_id: "partner-uuid",
+      content: "🃏 同步破冰卡",
+      loved: false,
+      audio_url: null,
+      audio_sec: null,
+      card_payload: rawCard,
+      post_quote: null,
+      read_at: null,
+      created_at: new Date().toISOString(),
+    };
+
+    // When partner sent card without choicesByUser, myChoice/partnerChoice swap for me
+    const mappedPerspective = mapMessageRow(incomingRow, "my-uuid");
+    expect(mappedPerspective.mine).toBe(false);
+    expect(mappedPerspective.cardPayload?.myChoice).toBe("B");
+    expect(mappedPerspective.cardPayload?.partnerChoice).toBe("A");
+
+    // Explicit choicesByUser maps directly by user ID
+    const mappedByUser = mapMessageRow(
+      {
+        ...incomingRow,
+        card_payload: {
+          ...rawCard,
+          choicesByUser: { "my-uuid": "A", "partner-uuid": "B" },
+        },
+      },
+      "my-uuid",
+    );
+    expect(mappedByUser.cardPayload?.myChoice).toBe("A");
+    expect(mappedByUser.cardPayload?.partnerChoice).toBe("B");
+
+    // subscribeToIcebreakerChannel listens on match:<id>:icebreaker with private config and ignores own senderId
+    let broadcastHandler: ((msg: { payload: unknown }) => void) | undefined;
+    const mockChannel = {
+      on: vi.fn((_kind: string, _filter: unknown, cb: (msg: { payload: unknown }) => void) => {
+        broadcastHandler = cb;
+        return mockChannel;
+      }),
+      subscribe: vi.fn(() => mockChannel),
+      send: vi.fn().mockResolvedValue("ok"),
+    };
+    const channelSpy = vi.spyOn(supabase, "channel").mockReturnValue(mockChannel as never);
+    const removeSpy = vi.spyOn(supabase, "removeChannel").mockResolvedValue("ok" as never);
+
+    const received: unknown[] = [];
+    const sub = subscribeToIcebreakerChannel("match-42", "my-uuid", (ev) => received.push(ev));
+    expect(channelSpy).toHaveBeenCalledWith("match:match-42:icebreaker", {
+      config: { private: true, broadcast: { self: false } },
+    });
+
+    broadcastHandler?.({
+      payload: { type: "choice_locked", senderId: "my-uuid", cardId: "ice_1", choice: "A" },
+    });
+    expect(received).toHaveLength(0);
+
+    broadcastHandler?.({
+      payload: { type: "choice_locked", senderId: "partner-uuid", cardId: "ice_1", choice: "B" },
+    });
+    expect(received).toEqual([
+      { type: "choice_locked", senderId: "partner-uuid", cardId: "ice_1", choice: "B" },
+    ]);
+
+    sub.unsubscribe();
+    expect(removeSpy).toHaveBeenCalledWith(mockChannel);
   });
 });

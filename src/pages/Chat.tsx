@@ -11,6 +11,7 @@ import {
   markCloudMessagesRead,
   sendCloudMessage,
   subscribeToCloudMessages,
+  subscribeToIcebreakerChannel,
   toggleCloudBlock,
   toggleCloudMessageLove,
   uploadMediaToStorage,
@@ -18,14 +19,22 @@ import {
 import {
   detectChatCoachStage,
   EXPIRING_THRESHOLD_MS,
+  generateBlindRevealSummary,
   generateChatSuggestions,
   generatePersonaReply,
+  generateSyncIcebreakerCard,
   generateTopicCapsules,
+  getActiveIcebreakerContext,
   getChatStageMeta,
   type AISuggestion,
+  type BlindMatchSummary,
   type ChatCoachStage,
+  type IcebreakerCardPayload,
+  type IcebreakerChoice,
+  type SoulProfile,
 } from "@/lib/aiEngine";
 import { computeDynamicWarmth } from "@/lib/matching";
+import { SyncIcebreakerCard } from "@/components/SyncIcebreakerCard";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
 import {
@@ -70,6 +79,7 @@ export default function Chat() {
     privacy,
     plan,
     soulProfile,
+    posts,
     addMessage,
     upsertCloudMessage,
     setMatchId,
@@ -112,9 +122,15 @@ export default function Chat() {
   const [floats, setFloats] = useState<{ id: number; x: number; y: number }[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [capsuleDismissed, setCapsuleDismissed] = useState(false);
+  const [activeCard, setActiveCard] = useState<IcebreakerCardPayload | null>(null);
+  const [icebreakerDismissed, setIcebreakerDismissed] = useState(false);
+  const [remotePartnerChoices, setRemotePartnerChoices] = useState<
+    Record<string, IcebreakerChoice>
+  >({});
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyTimerRef = useRef<number | null>(null);
+  const iceChannelRef = useRef<ReturnType<typeof subscribeToIcebreakerChannel> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -149,6 +165,8 @@ export default function Chat() {
   useEffect(() => {
     markChatRead(person.id);
     setCapsuleDismissed(false);
+    setIcebreakerDismissed(false);
+    setRemotePartnerChoices({});
     if (replyTimerRef.current) {
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
@@ -224,6 +242,166 @@ export default function Chat() {
         capsuleRescued: match?.capsuleRescued,
       }),
     [person.warmth, msgs, match?.matchedAt, match?.capsuleRescued],
+  );
+
+  const latestPostText = useMemo(() => {
+    const ownPost = posts.find((p) => p.authorId === person.id);
+    return ownPost?.text ?? posts[0]?.text;
+  }, [posts, person.id]);
+
+  const activeIcebreakerContext = useMemo(
+    () => getActiveIcebreakerContext({ match, messages: msgs }),
+    [match, msgs],
+  );
+
+  useEffect(() => {
+    if (!activeIcebreakerContext) {
+      setActiveCard(null);
+      return;
+    }
+    let cancelled = false;
+    setIcebreakerDismissed(false);
+    generateSyncIcebreakerCard({
+      person,
+      myTags,
+      mySoulProfile: soulProfile,
+      latestPostText,
+      context: activeIcebreakerContext,
+      lang,
+    }).then((card) => {
+      if (!cancelled) {
+        setActiveCard((prev) =>
+          prev && prev.context === activeIcebreakerContext ? prev : card,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeIcebreakerContext, person, myTags, soulProfile, latestPostText, lang]);
+
+  // Private Channel Broadcast for unrevealed icebreaker choices (zero DB write pre-reveal)
+  useEffect(() => {
+    if (!isCloudPartner || !cloudUserId || !cloudMatchId) {
+      iceChannelRef.current = null;
+      return;
+    }
+    const sub = subscribeToIcebreakerChannel(cloudMatchId, cloudUserId, (event) => {
+      if (event.type === "card_offer") {
+        setActiveCard((prev) =>
+          !prev || prev.context === event.card.context ? event.card : prev,
+        );
+      } else if (event.type === "choice_locked") {
+        setRemotePartnerChoices((prev) => ({ ...prev, [event.cardId]: event.choice }));
+      } else if (event.type === "card_revealed") {
+        setActiveCard((prev) => (prev?.cardId === event.cardId ? null : prev));
+      }
+    });
+    iceChannelRef.current = sub;
+    return () => {
+      iceChannelRef.current = null;
+      sub.unsubscribe();
+    };
+  }, [isCloudPartner, cloudUserId, cloudMatchId]);
+
+  const handleIcebreakerChoiceLock = useCallback(
+    (cardId: string, choice: IcebreakerChoice) => {
+      if (!isCloudPartner || !cloudUserId || !iceChannelRef.current) return;
+      if (activeCard && activeCard.cardId === cardId) {
+        iceChannelRef.current
+          .broadcast({
+            type: "card_offer",
+            senderId: cloudUserId,
+            card: { ...activeCard, revealed: false },
+          })
+          .catch(() => {});
+      }
+      iceChannelRef.current
+        .broadcast({
+          type: "choice_locked",
+          senderId: cloudUserId,
+          cardId,
+          choice,
+        })
+        .catch(() => {});
+    },
+    [isCloudPartner, cloudUserId, activeCard],
+  );
+
+  const handleIcebreakerReveal = useCallback(
+    async (revealedCard: IcebreakerCardPayload) => {
+      const prevBlindCount = match?.isBlind ? (match.blindMessagesCount ?? 0) : 0;
+      const summaryText = `🃏 ${tx("同步破冰卡")}：${revealedCard.question}`;
+      setActiveCard(null);
+
+      if (isCloudPartner && cloudUserId) {
+        let mId = matchIdByPerson[person.id];
+        if (!mId) {
+          const createdId = await ensureCloudMatch(cloudUserId, person.id, {
+            isBlind: match?.isBlind,
+            mode: match?.mode,
+          });
+          if (createdId) {
+            mId = createdId;
+            setMatchId(person.id, createdId);
+          }
+        }
+        const choicesByUser: Record<string, IcebreakerChoice> = {};
+        if (revealedCard.myChoice) choicesByUser[cloudUserId] = revealedCard.myChoice;
+        if (revealedCard.partnerChoice) choicesByUser[person.id] = revealedCard.partnerChoice;
+        const payloadForCloud: IcebreakerCardPayload = {
+          ...revealedCard,
+          ...(Object.keys(choicesByUser).length > 0 ? { choicesByUser } : {}),
+        };
+        if (mId) {
+          const sent = await sendCloudMessage(mId, cloudUserId, {
+            content: summaryText,
+            cardPayload: payloadForCloud,
+          });
+          if (sent) {
+            upsertCloudMessage(person.id, sent, true);
+          } else {
+            addMessage(person.id, {
+              text: summaryText,
+              mine: true,
+              cardPayload: revealedCard,
+            });
+          }
+          iceChannelRef.current
+            ?.broadcast({
+              type: "card_revealed",
+              senderId: cloudUserId,
+              cardId: revealedCard.cardId,
+            })
+            .catch(() => {});
+        }
+      } else {
+        addMessage(person.id, {
+          text: summaryText,
+          mine: true,
+          cardPayload: revealedCard,
+        });
+      }
+
+      if (match?.isBlind && prevBlindCount === 4) {
+        window.setTimeout(() => {
+          if (mountedRef.current) setRevealModal(true);
+        }, 350);
+      }
+    },
+    [
+      match?.isBlind,
+      match?.blindMessagesCount,
+      match?.mode,
+      tx,
+      isCloudPartner,
+      cloudUserId,
+      matchIdByPerson,
+      person.id,
+      setMatchId,
+      upsertCloudMessage,
+      addMessage,
+    ],
   );
 
   const showTopicCapsule =
@@ -662,6 +840,22 @@ export default function Chat() {
           </div>
         )}
 
+        {/* 統一同步破冰卡協議（0 句開聊 / Blind 第 1、3 句） */}
+        {activeCard && !icebreakerDismissed && activeIcebreakerContext && (
+          <div className="px-3 pt-2 animate-slide-down">
+            <SyncIcebreakerCard
+              mode="interactive"
+              card={activeCard}
+              person={person}
+              isCloudSync={isCloudPartner}
+              partnerChoice={remotePartnerChoices[activeCard.cardId]}
+              onChoiceLock={handleIcebreakerChoiceLock}
+              onReveal={handleIcebreakerReveal}
+              onDismiss={() => setIcebreakerDismissed(true)}
+            />
+          </div>
+        )}
+
         {/* 情境式 DELULU AI 建議 */}
         {showAi && (
           <div className="px-3 pt-2 animate-slide-down">
@@ -737,6 +931,21 @@ export default function Chat() {
             </div>
           )}
           {msgs.map((m) => {
+            if (m.cardPayload) {
+              return (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${m.mine ? "items-end" : "items-start"}`}
+                >
+                  <SyncIcebreakerCard
+                    mode="bubble"
+                    card={m.cardPayload}
+                    partnerName={tx(person.name)}
+                    blindLocked={blindLocked}
+                  />
+                </div>
+              );
+            }
             const isVoice = m.audioSec !== undefined || !!m.audioDataUrl;
             const isPlaying = playingId === m.id;
             return (
@@ -957,16 +1166,69 @@ export default function Chat() {
         </div>
 
         {revealModal && (
-          <BlindRevealModal person={person} onClose={() => setRevealModal(false)} />
+          <BlindRevealModal
+            person={person}
+            myTags={myTags}
+            messages={msgs}
+            soulProfile={soulProfile}
+            onApplyDraft={(draft) => {
+              setText(draft);
+              setRevealModal(false);
+            }}
+            onClose={() => setRevealModal(false)}
+          />
         )}
       </div>
     </PhoneShell>
   );
 }
 
-function BlindRevealModal({ person, onClose }: { person: Person; onClose: () => void }) {
+function BlindRevealModal({
+  person,
+  myTags,
+  messages,
+  soulProfile,
+  onApplyDraft,
+  onClose,
+}: {
+  person: Person;
+  myTags: string[];
+  messages: { mine: boolean; text: string; createdAt: number; cardPayload?: IcebreakerCardPayload }[];
+  soulProfile: SoulProfile;
+  onApplyDraft: (draft: string) => void;
+  onClose: () => void;
+}) {
   const t = useT();
   const tx = useTx();
+  const lang = useLang((s) => s.lang);
+  const [summary, setSummary] = useState<BlindMatchSummary | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const cardHistory = messages
+      .filter((m) => m.cardPayload?.revealed)
+      .map((m) => m.cardPayload!);
+    generateBlindRevealSummary({
+      person,
+      myTags,
+      messages: messages.map((m, i) => ({
+        id: `sum_${i}`,
+        text: m.text,
+        mine: m.mine,
+        createdAt: m.createdAt,
+        cardPayload: m.cardPayload,
+      })),
+      soulProfile,
+      cardHistory,
+      lang,
+    }).then((res) => {
+      if (!cancelled) setSummary(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [person, myTags, messages, soulProfile, lang]);
+
   return (
     <div
       className="absolute inset-0 z-50 grid place-items-center bg-black/70 backdrop-blur-sm animate-pop-in"
@@ -986,12 +1248,12 @@ function BlindRevealModal({ person, onClose }: { person: Person; onClose: () => 
       ))}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-[86%] rounded-3xl glass-strong border border-primary/40 p-5 text-center shadow-card space-y-3"
+        className="relative w-[88%] max-h-[90%] overflow-y-auto rounded-3xl glass-strong border border-primary/40 p-5 text-center shadow-card space-y-3"
       >
         <p className="text-xs font-bold text-primary-glow uppercase tracking-wider">
           ✨ {t("盲聊解鎖成功！", "Blind Date Revealed!")}
         </p>
-        <div className="mx-auto w-28 h-28 rounded-2xl overflow-hidden border-2 border-primary shadow-glow">
+        <div className="mx-auto w-24 h-24 rounded-2xl overflow-hidden border-2 border-primary shadow-glow">
           <img src={person.photo} alt={person.name} className="w-full h-full object-cover" />
         </div>
         <div>
@@ -1002,8 +1264,39 @@ function BlindRevealModal({ person, onClose }: { person: Person; onClose: () => 
           <p className="text-xs text-muted-foreground mt-0.5">
             {tx(person.city)} · {person.mbti}
           </p>
-          <p className="text-xs text-foreground/90 mt-2">{tx(person.bio)}</p>
+          <p className="text-xs text-foreground/90 mt-1.5">{tx(person.bio)}</p>
         </div>
+
+        {summary && (
+          <div
+            data-testid="blind-reveal-summary"
+            className="rounded-2xl bg-primary/10 border border-primary/30 p-3 text-left space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-primary-glow">
+                ✨ {t("雙人契合小結", "Two-Person Match Summary")}
+              </span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow font-semibold">
+                {summary.compatibilityTag}
+              </span>
+            </div>
+            <p className="text-xs font-medium text-foreground">{summary.headline}</p>
+            <ul className="text-[11px] text-muted-foreground space-y-0.5">
+              {summary.highlights.map((item, idx) => (
+                <li key={`${idx}-${item}`}>💜 {item}</li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => onApplyDraft(summary.nextStep)}
+              className="ripple press w-full mt-1 py-2 px-3 rounded-xl bg-background/60 border border-primary/30 hover:border-primary/60 text-left text-[11px] text-primary-glow"
+            >
+              💬 {t("一鍵帶入下句：", "Use next line: ")}
+              {summary.nextStep}
+            </button>
+          </div>
+        )}
+
         <button
           onClick={onClose}
           className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow"

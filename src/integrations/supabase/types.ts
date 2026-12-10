@@ -104,6 +104,7 @@ export type Database = {
         Row: {
           audio_sec: number | null
           audio_url: string | null
+          card_payload: Json | null
           content: string
           created_at: string
           id: string
@@ -117,6 +118,7 @@ export type Database = {
         Insert: {
           audio_sec?: number | null
           audio_url?: string | null
+          card_payload?: Json | null
           content: string
           created_at?: string
           id?: string
@@ -129,6 +131,7 @@ export type Database = {
         Update: {
           audio_sec?: number | null
           audio_url?: string | null
+          card_payload?: Json | null
           content?: string
           created_at?: string
           id?: string

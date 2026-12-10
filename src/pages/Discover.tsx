@@ -13,7 +13,18 @@ import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
 import { ALL_TAGS, CITIES, ME, PEOPLE, type Person } from "@/lib/mock";
 import { mergePeople, useApp } from "@/lib/store";
-import { fetchCloudMatchesAndMessages, recordCloudSwipe } from "@/lib/backend";
+import {
+  generateSyncIcebreakerCard,
+  type IcebreakerCardPayload,
+  type SoulProfile,
+} from "@/lib/aiEngine";
+import { SyncIcebreakerCard } from "@/components/SyncIcebreakerCard";
+import {
+  ensureCloudMatch,
+  fetchCloudMatchesAndMessages,
+  recordCloudSwipe,
+  sendCloudMessage,
+} from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
 import {
@@ -88,11 +99,16 @@ export default function Discover() {
     quizPersona,
     preferenceWeights,
     replyPaceByPerson,
+    soulProfile,
+    posts,
+    matchIdByPerson,
     plan,
     dailySwipes,
     recordSwipe,
     undoSwipe,
     resetSwipes,
+    addMessage,
+    setMatchId,
     activateBoost,
     pushNotification,
     setQuizResult,
@@ -246,6 +262,12 @@ export default function Discover() {
     () => stack.filter((p) => p.city === city).length,
     [stack, city],
   );
+
+  const latestMatchPostText = useMemo(() => {
+    if (!match) return undefined;
+    const ownPost = posts.find((p) => p.authorId === match.person.id);
+    return ownPost?.text ?? posts[0]?.text;
+  }, [match, posts]);
 
   const activeFilterCount =
     (verifiedOnly ? 1 : 0) + (filterTag ? 1 : 0) + (plan === "Premium" && filterMbti ? 1 : 0);
@@ -768,7 +790,63 @@ export default function Discover() {
           <MatchModal
             person={match.person}
             isBlind={match.isBlind}
+            myTags={effectiveTags}
+            soulProfile={soulProfile}
+            latestPostText={latestMatchPostText}
             onClose={() => setMatch(null)}
+            onCompleteCard={async (revealedCard) => {
+              const target = match.person;
+              const summaryText = `🃏 ${tx("同步破冰卡")}：${revealedCard.question}`;
+              const isCloudTarget =
+                authMode === "supabase" && !!cloudUserId && !target.id.startsWith("p");
+              if (isCloudTarget && cloudUserId) {
+                let mId = matchIdByPerson[target.id];
+                if (!mId) {
+                  const createdId = await ensureCloudMatch(cloudUserId, target.id, {
+                    isBlind: match.isBlind,
+                  });
+                  if (createdId) {
+                    mId = createdId;
+                    setMatchId(target.id, createdId);
+                  }
+                }
+                const payloadWithUser: IcebreakerCardPayload = {
+                  ...revealedCard,
+                  ...(revealedCard.myChoice
+                    ? { choicesByUser: { [cloudUserId]: revealedCard.myChoice } }
+                    : {}),
+                };
+                if (mId) {
+                  const sent = await sendCloudMessage(mId, cloudUserId, {
+                    content: summaryText,
+                    cardPayload: payloadWithUser,
+                  });
+                  if (sent) {
+                    useApp.getState().upsertCloudMessage(target.id, sent, true);
+                  } else {
+                    addMessage(target.id, {
+                      text: summaryText,
+                      mine: true,
+                      cardPayload: revealedCard,
+                    });
+                  }
+                } else {
+                  addMessage(target.id, {
+                    text: summaryText,
+                    mine: true,
+                    cardPayload: revealedCard,
+                  });
+                }
+              } else {
+                addMessage(target.id, {
+                  text: summaryText,
+                  mine: true,
+                  cardPayload: revealedCard,
+                });
+              }
+              setMatch(null);
+              nav(`/chat/${target.id}`);
+            }}
             onChat={() => {
               const id = match.person.id;
               setMatch(null);
@@ -995,16 +1073,44 @@ function QuizCard({
 function MatchModal({
   person,
   isBlind,
+  myTags,
+  soulProfile,
+  latestPostText,
+  onCompleteCard,
   onClose,
   onChat,
 }: {
   person: Person;
   isBlind?: boolean;
+  myTags: string[];
+  soulProfile: SoulProfile;
+  latestPostText?: string;
+  onCompleteCard: (revealedCard: IcebreakerCardPayload) => void;
   onClose: () => void;
   onChat: () => void;
 }) {
   const tx = useTx();
   const t = useT();
+  const lang = useLang((s) => s.lang);
+  const [modalCard, setModalCard] = useState<IcebreakerCardPayload | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    generateSyncIcebreakerCard({
+      person,
+      myTags,
+      mySoulProfile: soulProfile,
+      latestPostText,
+      context: "match_modal",
+      lang,
+    }).then((card) => {
+      if (!cancelled) setModalCard(card);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [person, myTags, soulProfile, latestPostText, lang]);
+
   return (
     <div className="absolute inset-0 z-40 grid place-items-center bg-black/60 backdrop-blur-sm animate-pop-in" onClick={onClose}>
       {Array.from({ length: 28 }).map((_, i) => (
@@ -1019,20 +1125,23 @@ function MatchModal({
           } as CSSProperties}
         />
       ))}
-      <div className="relative w-[85%] glass-strong rounded-3xl p-7 text-center shadow-card" onClick={(e) => e.stopPropagation()}>
-        <div className="text-6xl animate-heart-beat">{isBlind ? "🎭" : "💜"}</div>
-        <h2 className="mt-3 text-2xl font-black text-gradient">{tx("配對成功！")}</h2>
+      <div
+        className="relative w-[88%] max-h-[90%] overflow-y-auto glass-strong rounded-3xl p-6 text-center shadow-card"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="text-5xl animate-heart-beat">{isBlind ? "🎭" : "💜"}</div>
+        <h2 className="mt-2 text-2xl font-black text-gradient">{tx("配對成功！")}</h2>
         <p className="text-sm text-muted-foreground mt-1">
           {isBlind
             ? t("盲聊配對成功！傳 5 則訊息解鎖真實樣貌", "Matched in Blind Date! Send 5 messages to reveal")
             : `${tx("你和")} ${tx(person.name)} ${tx("互相喜歡了")}`}
         </p>
-        <div className="mt-4 flex justify-center gap-3 text-4xl">
+        <div className="mt-3 flex justify-center gap-3 text-3xl">
           <span>{isBlind ? "🎭" : person.avatar}</span>
           <span className="self-center text-primary">💞</span>
           <span>🫶</span>
         </div>
-        <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
           {isBlind ? (
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-primary/20 text-primary-glow">
               🎭 Blind Date · {tx("神秘人")}
@@ -1045,7 +1154,19 @@ function MatchModal({
             ))
           )}
         </div>
-        <div className="mt-6 space-y-2">
+        {modalCard && (
+          <div className="mt-4">
+            <SyncIcebreakerCard
+              mode="interactive"
+              card={modalCard}
+              person={person}
+              compact
+              demoRevealDelayMs={180}
+              onReveal={onCompleteCard}
+            />
+          </div>
+        )}
+        <div className="mt-4 space-y-2">
           <button onClick={onChat} className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow">
             {tx("直接開聊")}
           </button>

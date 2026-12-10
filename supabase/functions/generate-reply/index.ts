@@ -8,6 +8,8 @@ export const MODE_MAX_TOKENS = {
   reply: 180,
   suggestions: 320,
   simulation: 700,
+  icebreaker: 220,
+  blind_summary: 320,
 } as const;
 
 export type ReplyMode = keyof typeof MODE_MAX_TOKENS;
@@ -74,6 +76,10 @@ export type ReplyPayload = {
   myNickname?: string;
   myBio?: string;
   soulProfile?: Record<string, unknown>;
+  partnerSoulProfile?: Record<string, unknown>;
+  latestPostText?: string;
+  cardContext?: string;
+  cardHistory?: { question?: string; matched?: boolean }[];
   lang?: string;
 };
 
@@ -84,9 +90,32 @@ export function buildReplyRequestSpec(payload: ReplyPayload): {
   maxTokens: number;
 } | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const { mode, person, myTags, messages, userText, stage, myNickname, myBio, soulProfile, lang } = payload;
+  const {
+    mode,
+    person,
+    myTags,
+    messages,
+    userText,
+    stage,
+    myNickname,
+    myBio,
+    soulProfile,
+    partnerSoulProfile,
+    latestPostText,
+    cardContext,
+    cardHistory,
+    lang,
+  } = payload;
   if (!person || typeof person !== "object" || Array.isArray(person) || !mode) return null;
-  if (mode !== "suggestions" && mode !== "reply" && mode !== "simulation") return null;
+  if (
+    mode !== "suggestions" &&
+    mode !== "reply" &&
+    mode !== "simulation" &&
+    mode !== "icebreaker" &&
+    mode !== "blind_summary"
+  ) {
+    return null;
+  }
 
   const en = lang === "en";
   const pName = clip(person.name || (en ? "Friend" : "對方"), 30);
@@ -148,6 +177,41 @@ export function buildReplyRequestSpec(payload: ReplyPayload): {
       ? `${historySnippet ? `Recent chat:\n${historySnippet}\n` : ""}They just said: ${clip(userText, 240)}`
       : `${historySnippet ? `近期對話:\n${historySnippet}\n` : ""}對方剛說:${clip(userText, 240)}`;
     return { mode, system, prompt, maxTokens: MODE_MAX_TOKENS.reply };
+  }
+
+  if (mode === "icebreaker") {
+    const validCtx =
+      cardContext === "match_modal" ||
+      cardContext === "zero_msg" ||
+      cardContext === "blind_1" ||
+      cardContext === "blind_3"
+        ? cardContext
+        : "zero_msg";
+    const postSnippet = clip(latestPostText, 80);
+    const partnerSoul = compactSoul(partnerSoulProfile);
+    const system = en
+      ? `Generate 1 playful, low-pressure A/B icebreaker card for two matches in PurCC (context=${validCtx}). Return strict JSON only: {"question":"short question under 18 words","optionA":"short option under 10 words","optionB":"short option under 10 words"}`
+      : `為 PurCC 配對雙方生成 1 張輕鬆好選的二選一破冰卡（情境=${validCtx}）。只回傳繁體中文合法 JSON：{"question":"22字內題目","optionA":"12字內選項A","optionB":"12字內選項B"}`;
+    const prompt = en
+      ? `Context: ${validCtx}\nMy interests: ${uTags} Soul: ${compactSoul(soulProfile)}\nMatch: ${pName} (${pMbti}, ${pCity}) Tags: ${pTags} Prompt: ${pPromptA}${partnerSoul ? ` PartnerSoul: ${partnerSoul}` : ""}${postSnippet ? ` RecentPost: ${postSnippet}` : ""}`
+      : `情境:${validCtx}\n我興趣:${uTags} Soul:${compactSoul(soulProfile)}\n對方:${pName}(${pMbti},${pCity}) 標籤:${pTags} Prompt:${pPromptA}${partnerSoul ? ` 對方Soul:${partnerSoul}` : ""}${postSnippet ? ` 最新貼文:${postSnippet}` : ""}`;
+    return { mode, system, prompt, maxTokens: MODE_MAX_TOKENS.icebreaker };
+  }
+
+  if (mode === "blind_summary") {
+    const cardsSnippet = Array.isArray(cardHistory)
+      ? cardHistory
+          .slice(0, 4)
+          .map((c, idx) => `#${idx + 1}:${clip(c?.question, 40)}(${c?.matched ? "sync" : "contrast"})`)
+          .join("; ")
+      : "";
+    const system = en
+      ? `Write a warm 5-message Blind Date reveal summary for PurCC. Return strict JSON only: {"compatibilityTag":"short 2-3 word badge","headline":"1 sentence celebration","highlights":["2 short bullets"],"nextStep":"1 ready-to-send message"}`
+      : `為 PurCC 盲盒第 5 句解鎖寫一段溫馨雙人契合小結，只回傳繁體中文合法 JSON：{"compatibilityTag":"4-6字契合標籤","headline":"1句恭喜小結","highlights":["2個簡短亮點"],"nextStep":"1句可直接發送的後續開聊"}`;
+    const prompt = en
+      ? `Match: ${pName} (${pMbti}, ${pCity}) Tags: ${pTags}\nMy interests: ${uTags} Soul: ${compactSoul(soulProfile)}\nCards: ${cardsSnippet || "none"}\nRecent chat:\n${historySnippet || "(5 messages completed)"}`
+      : `對方:${pName}(${pMbti},${pCity}) 標籤:${pTags}\n我興趣:${uTags} Soul:${compactSoul(soulProfile)}\n破冰卡:${cardsSnippet || "無"}\n近期對話:\n${historySnippet || "(已完成5句盲聊)"}`;
+    return { mode, system, prompt, maxTokens: MODE_MAX_TOKENS.blind_summary };
   }
 
   const system = en
@@ -260,6 +324,33 @@ export function normalizeModeOutput(
       })
       .filter((x): x is { style: "sincere" | "playful" | "deep"; label: string; text: string } => x !== null);
     return normalized.length === 3 ? { suggestions: normalized } : null;
+  }
+
+  if (mode === "icebreaker") {
+    const question = typeof parsed.question === "string" ? parsed.question.trim() : "";
+    const optionA = typeof parsed.optionA === "string" ? parsed.optionA.trim() : "";
+    const optionB = typeof parsed.optionB === "string" ? parsed.optionB.trim() : "";
+    return question && optionA && optionB ? { question, optionA, optionB } : null;
+  }
+
+  if (mode === "blind_summary") {
+    const headline = typeof parsed.headline === "string" ? parsed.headline.trim() : "";
+    const nextStep = typeof parsed.nextStep === "string" ? parsed.nextStep.trim() : "";
+    const compatibilityTag =
+      typeof parsed.compatibilityTag === "string" ? parsed.compatibilityTag.trim() : "";
+    const highlights = Array.isArray(parsed.highlights)
+      ? Array.from(
+          new Set(
+            parsed.highlights
+              .filter((h): h is string => typeof h === "string")
+              .map((h) => h.trim())
+              .filter(Boolean),
+          ),
+        ).slice(0, 3)
+      : [];
+    return headline && nextStep && compatibilityTag && highlights.length > 0
+      ? { headline, highlights, nextStep, compatibilityTag }
+      : null;
   }
 
   // simulation

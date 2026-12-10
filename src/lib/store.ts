@@ -10,7 +10,11 @@ import {
   type PreferenceWeights,
   type ReplyPaceSignal,
 } from "@/lib/matching";
-import { DEFAULT_SOUL_PROFILE, type SoulProfile } from "@/lib/aiEngine";
+import {
+  DEFAULT_SOUL_PROFILE,
+  type IcebreakerCardPayload,
+  type SoulProfile,
+} from "@/lib/aiEngine";
 
 export type Stage = "wallet" | "onboarding" | "app";
 export type PlanTier = "Free" | "Basic" | "Premium";
@@ -32,6 +36,7 @@ export type ChatMsg = {
   audioDataUrl?: string;
   audioSec?: number;
   postQuote?: PostQuote;
+  cardPayload?: IcebreakerCardPayload;
   read?: boolean;
 };
 
@@ -400,6 +405,7 @@ export type State = ReturnType<typeof createInitialState> & {
       audioDataUrl?: string;
       audioSec?: number;
       postQuote?: PostQuote;
+      cardPayload?: IcebreakerCardPayload;
       read?: boolean;
     },
   ) => ChatMsg;
@@ -823,6 +829,7 @@ export const useApp = create<State>()(
           audioDataUrl: msg.audioDataUrl,
           audioSec: msg.audioSec,
           postQuote: msg.postQuote,
+          cardPayload: msg.cardPayload,
           read: msg.read ?? (msg.mine ? state.plan === "Premium" : true),
           createdAt: now,
         };

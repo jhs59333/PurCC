@@ -1,5 +1,10 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Json, Tables, TablesInsert } from "@/integrations/supabase/types";
+import type {
+  IcebreakerCardPayload,
+  IcebreakerChoice,
+  IcebreakerContext,
+} from "@/lib/aiEngine";
 import type { ReplyPaceSignal, ReplyPaceTier } from "@/lib/matching";
 import { PEOPLE, type Person } from "@/lib/mock";
 import type {
@@ -354,6 +359,87 @@ export async function ensureCloudMatch(
   return created.id;
 }
 
+const VALID_CARD_CONTEXTS = new Set<IcebreakerContext>([
+  "match_modal",
+  "zero_msg",
+  "blind_1",
+  "blind_3",
+]);
+
+function asChoice(val: unknown): IcebreakerChoice | undefined {
+  return val === "A" || val === "B" ? val : undefined;
+}
+
+export function parseCardPayload(
+  raw: Json | null | undefined,
+  senderId: string,
+  myUserId: string,
+): IcebreakerCardPayload | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const cardId = typeof rec.cardId === "string" ? rec.cardId.trim() : "";
+  const question = typeof rec.question === "string" ? rec.question.trim() : "";
+  const optionA = typeof rec.optionA === "string" ? rec.optionA.trim() : "";
+  const optionB = typeof rec.optionB === "string" ? rec.optionB.trim() : "";
+  if (!cardId || !question || !optionA || !optionB) return undefined;
+
+  const context: IcebreakerContext =
+    typeof rec.context === "string" && VALID_CARD_CONTEXTS.has(rec.context as IcebreakerContext)
+      ? (rec.context as IcebreakerContext)
+      : "zero_msg";
+
+  let choicesByUser: Record<string, IcebreakerChoice> | undefined;
+  if (
+    rec.choicesByUser &&
+    typeof rec.choicesByUser === "object" &&
+    !Array.isArray(rec.choicesByUser)
+  ) {
+    const cleanMap: Record<string, IcebreakerChoice> = {};
+    for (const [uid, choice] of Object.entries(rec.choicesByUser as Record<string, unknown>)) {
+      const parsedChoice = asChoice(choice);
+      if (uid && parsedChoice) cleanMap[uid] = parsedChoice;
+    }
+    if (Object.keys(cleanMap).length > 0) choicesByUser = cleanMap;
+  }
+
+  let myChoice: IcebreakerChoice | undefined;
+  let partnerChoice: IcebreakerChoice | undefined;
+  if (choicesByUser) {
+    myChoice = choicesByUser[myUserId];
+    const partnerEntry = Object.entries(choicesByUser).find(([uid]) => uid !== myUserId);
+    partnerChoice = partnerEntry?.[1];
+  } else {
+    const rawMy = asChoice(rec.myChoice);
+    const rawPartner = asChoice(rec.partnerChoice);
+    if (senderId === myUserId) {
+      myChoice = rawMy;
+      partnerChoice = rawPartner;
+    } else {
+      myChoice = rawPartner;
+      partnerChoice = rawMy;
+    }
+  }
+
+  return {
+    version: 1,
+    cardId,
+    context,
+    question,
+    optionA,
+    optionB,
+    myChoice,
+    partnerChoice,
+    choicesByUser,
+    revealed: Boolean(rec.revealed),
+    aiCommentary: typeof rec.aiCommentary === "string" ? rec.aiCommentary : undefined,
+    source: rec.source === "edge" ? "edge" : "local",
+    createdAt:
+      typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt)
+        ? rec.createdAt
+        : Date.now(),
+  };
+}
+
 export function mapMessageRow(row: Tables<"messages">, myUserId: string): ChatMsg {
   const quote =
     row.post_quote && typeof row.post_quote === "object" && !Array.isArray(row.post_quote)
@@ -367,6 +453,7 @@ export function mapMessageRow(row: Tables<"messages">, myUserId: string): ChatMs
     audioDataUrl: row.audio_url ?? undefined,
     audioSec: row.audio_sec ?? undefined,
     postQuote: quote,
+    cardPayload: parseCardPayload(row.card_payload, row.sender_id, myUserId),
     read: !!row.read_at,
     createdAt: new Date(row.created_at).getTime(),
   };
@@ -448,6 +535,7 @@ export async function sendCloudMessage(
     audioUrl?: string;
     audioSec?: number;
     postQuote?: PostQuote;
+    cardPayload?: IcebreakerCardPayload;
   },
 ): Promise<ChatMsg | null> {
   const { data, error } = await supabase
@@ -459,6 +547,7 @@ export async function sendCloudMessage(
       audio_url: payload.audioUrl ?? null,
       audio_sec: payload.audioSec ?? null,
       post_quote: (payload.postQuote as unknown as Json) ?? null,
+      card_payload: (payload.cardPayload as unknown as Json) ?? null,
     })
     .select("*")
     .single();
@@ -528,6 +617,80 @@ export function subscribeToCloudMessages(
     .subscribe();
   return () => {
     supabase.removeChannel(channel);
+  };
+}
+
+export type IcebreakerBroadcastEvent =
+  | {
+      type: "card_offer";
+      senderId: string;
+      card: IcebreakerCardPayload;
+    }
+  | {
+      type: "choice_locked";
+      senderId: string;
+      cardId: string;
+      choice: IcebreakerChoice;
+    }
+  | {
+      type: "card_revealed";
+      senderId: string;
+      cardId: string;
+    };
+
+export function subscribeToIcebreakerChannel(
+  matchId: string,
+  myUserId: string,
+  onEvent: (event: IcebreakerBroadcastEvent) => void,
+): {
+  broadcast: (event: IcebreakerBroadcastEvent) => Promise<void>;
+  unsubscribe: () => void;
+} {
+  const channel = supabase
+    .channel(`match:${matchId}:icebreaker`, {
+      config: { private: true, broadcast: { self: false } },
+    })
+    .on("broadcast", { event: "icebreaker" }, ({ payload }) => {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+      const rec = payload as Record<string, unknown>;
+      const senderId = typeof rec.senderId === "string" ? rec.senderId : "";
+      if (!senderId || senderId === myUserId) return;
+
+      if (rec.type === "choice_locked") {
+        const cardId = typeof rec.cardId === "string" ? rec.cardId : "";
+        const choice = asChoice(rec.choice);
+        if (cardId && choice) {
+          onEvent({ type: "choice_locked", senderId, cardId, choice });
+        }
+      } else if (rec.type === "card_offer") {
+        const parsed = parseCardPayload(rec.card as Json, senderId, myUserId);
+        if (parsed) {
+          onEvent({ type: "card_offer", senderId, card: parsed });
+        }
+      } else if (rec.type === "card_revealed") {
+        const cardId = typeof rec.cardId === "string" ? rec.cardId : "";
+        if (cardId) {
+          onEvent({ type: "card_revealed", senderId, cardId });
+        }
+      }
+    })
+    .subscribe();
+
+  return {
+    broadcast: async (event: IcebreakerBroadcastEvent) => {
+      try {
+        await channel.send({
+          type: "broadcast",
+          event: "icebreaker",
+          payload: event,
+        });
+      } catch (err) {
+        console.warn("icebreaker broadcast:", err);
+      }
+    },
+    unsubscribe: () => {
+      supabase.removeChannel(channel);
+    },
   };
 }
 

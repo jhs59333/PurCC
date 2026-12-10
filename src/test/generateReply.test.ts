@@ -332,4 +332,56 @@ describe("generate-reply Edge Function optimization & error handling", () => {
     });
     expect(enSpec?.prompt).toContain("<4h before expiry");
   });
+
+  it("buildReplyRequestSpec and normalizeModeOutput handle icebreaker and blind_summary modes", () => {
+    const iceSpec = buildReplyRequestSpec({
+      mode: "icebreaker",
+      person: samplePerson,
+      myTags: ["咖啡控"],
+      latestPostText: "雨天的黑膠唱片行",
+      cardContext: "blind_1",
+      lang: "zh",
+    });
+    expect(iceSpec?.mode).toBe("icebreaker");
+    expect(iceSpec?.prompt).toContain("blind_1");
+    expect(iceSpec?.prompt).toContain("雨天的黑膠唱片行");
+
+    expect(
+      normalizeModeOutput("icebreaker", {
+        question: "週末雨天想做什麼？",
+        optionA: "黑咖啡配黑膠",
+        optionB: "逛獨立書店",
+      }),
+    ).toEqual({
+      question: "週末雨天想做什麼？",
+      optionA: "黑咖啡配黑膠",
+      optionB: "逛獨立書店",
+    });
+    expect(normalizeModeOutput("icebreaker", { question: "缺選項" })).toBeNull();
+
+    const summarySpec = buildReplyRequestSpec({
+      mode: "blind_summary",
+      person: samplePerson,
+      myTags: ["攝影"],
+      cardHistory: [{ question: "週末選哪邊？", matched: true }],
+      lang: "en",
+    });
+    expect(summarySpec?.mode).toBe("blind_summary");
+    expect(summarySpec?.prompt).toContain("(sync)");
+
+    expect(
+      normalizeModeOutput("blind_summary", {
+        compatibilityTag: "同頻拍檔",
+        headline: "5 輪盲聊達標！",
+        highlights: ["都愛咖啡", "都愛咖啡", "慢步調合拍"],
+        nextStep: "週末一起喝杯淺焙？",
+      }),
+    ).toEqual({
+      compatibilityTag: "同頻拍檔",
+      headline: "5 輪盲聊達標！",
+      highlights: ["都愛咖啡", "慢步調合拍"],
+      nextStep: "週末一起喝杯淺焙？",
+    });
+    expect(normalizeModeOutput("blind_summary", { headline: "missing rest" })).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Person } from "@/lib/mock";
 import type { ChatMsg } from "@/lib/store";
 import type { PreferenceWeights } from "@/lib/matching";
+import { countConversationRounds, hashPersonId } from "@/lib/matching";
 import { EN } from "@/lib/i18n";
 
 export type AISuggestion = {
@@ -852,4 +853,368 @@ export function refreshSoulProfile(args: {
     rhythm: tags.includes("健身") || tags.includes("登山") ? "動靜皆宜、週末愛出門" : "夜貓、慢步調",
     expectation: topMbti ? `誠實有共鳴（偏好 ${topMbti} 頻率）` : "誠實、有共鳴、能分享生活小事",
   };
+}
+
+export type IcebreakerContext = "match_modal" | "zero_msg" | "blind_1" | "blind_3";
+export type IcebreakerChoice = "A" | "B";
+
+export type IcebreakerCardPayload = {
+  version: 1;
+  cardId: string;
+  context: IcebreakerContext;
+  question: string;
+  optionA: string;
+  optionB: string;
+  myChoice?: IcebreakerChoice;
+  partnerChoice?: IcebreakerChoice;
+  choicesByUser?: Record<string, IcebreakerChoice>;
+  revealed: boolean;
+  aiCommentary?: string;
+  source: "edge" | "local";
+  createdAt: number;
+};
+
+export type BlindMatchSummary = {
+  headline: string;
+  highlights: string[];
+  nextStep: string;
+  compatibilityTag: string;
+  source: "edge" | "local";
+};
+
+function firstTopic(raw: string | undefined, fallback: string, lang: "zh" | "en"): string {
+  const cleaned = String(raw ?? "")
+    .split(/[、,，/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)[0];
+  return txStr(cleaned || fallback, lang);
+}
+
+export async function generateSyncIcebreakerCard(args: {
+  person: Person;
+  myTags: string[];
+  mySoulProfile: SoulProfile;
+  partnerSoulProfile?: Partial<SoulProfile> | null;
+  latestPostText?: string;
+  context: IcebreakerContext;
+  lang: "zh" | "en";
+}): Promise<IcebreakerCardPayload> {
+  const { person, myTags, mySoulProfile, partnerSoulProfile, latestPostText, context, lang } = args;
+  const now = Date.now();
+  const cardId = `ice_${context}_${person.id}_${now.toString(36)}`;
+
+  const edge = await invokeEdgeWithTimeout<{
+    question?: string;
+    optionA?: string;
+    optionB?: string;
+  }>(
+    "generate-reply",
+    {
+      mode: "icebreaker",
+      person,
+      myTags,
+      soulProfile: mySoulProfile,
+      partnerSoulProfile: partnerSoulProfile ?? undefined,
+      latestPostText,
+      cardContext: context,
+      lang,
+    },
+    {
+      validate: (data) =>
+        typeof data.question === "string" &&
+        data.question.trim().length > 0 &&
+        typeof data.optionA === "string" &&
+        data.optionA.trim().length > 0 &&
+        typeof data.optionB === "string" &&
+        data.optionB.trim().length > 0,
+    },
+  );
+
+  if (edge?.question && edge.optionA && edge.optionB) {
+    return {
+      version: 1,
+      cardId,
+      context,
+      question: edge.question.trim(),
+      optionA: edge.optionA.trim(),
+      optionB: edge.optionB.trim(),
+      revealed: false,
+      source: "edge",
+      createdAt: now,
+    };
+  }
+
+  const common = (person.tags ?? []).filter((t) => myTags.includes(t));
+  const sharedTag = txStr(common[0] ?? person.tags?.[0] ?? "生活", lang);
+  const myTopic = firstTopic(mySoulProfile?.favoriteTopics, "咖啡", lang);
+  const partnerTopic = firstTopic(partnerSoulProfile?.favoriteTopics, person.tags?.[1] ?? sharedTag, lang);
+  const myVibe = txStr((mySoulProfile?.idealVibe || DEFAULT_SOUL_PROFILE.idealVibe).trim(), lang);
+  const myRhythm = txStr((mySoulProfile?.rhythm || DEFAULT_SOUL_PROFILE.rhythm).trim(), lang);
+  const pCity = txStr(person.city || "台北", lang);
+  const pPromptA = txStr(person.prompt?.a || "慢步調日常", lang);
+  const cleanPost = String(latestPostText ?? "").trim().slice(0, 18);
+
+  if (lang === "en") {
+    if (context === "match_modal") {
+      return {
+        version: 1,
+        cardId,
+        context,
+        question: `Instant vibe check in ${pCity}: what kicks off your favorite ${sharedTag} moment?`,
+        optionA: `${myTopic} & slow deep talk`,
+        optionB: `Spontaneous walk around ${pCity}`,
+        revealed: false,
+        source: "local",
+        createdAt: now,
+      };
+    }
+    if (context === "blind_1") {
+      return {
+        version: 1,
+        cardId,
+        context,
+        question: cleanPost
+          ? `Blind Card #1 (inspired by "${cleanPost}…"): weekend recharge pick?`
+          : `Blind Card #1: what matches your ideal weekend pace best?`,
+        optionA: `Cozy "${myVibe}" & ${myTopic}`,
+        optionB: `Playful ${sharedTag} adventure`,
+        revealed: false,
+        source: "local",
+        createdAt: now,
+      };
+    }
+    if (context === "blind_3") {
+      return {
+        version: 1,
+        cardId,
+        context,
+        question: `Blind Card #3 before reveal: which connection style feels warmer to you?`,
+        optionA: `Honest late-night check-in (${myRhythm})`,
+        optionB: `Trading small "${pPromptA}" stories`,
+        revealed: false,
+        source: "local",
+        createdAt: now,
+      };
+    }
+    return {
+      version: 1,
+      cardId,
+      context: "zero_msg",
+      question: cleanPost
+        ? `Icebreaker from recent moment "${cleanPost}…": how should we break the ice?`
+        : `First-hello vibe check between ${myTopic} & ${partnerTopic}:`,
+      optionA: `Share one ${sharedTag} hidden gem`,
+      optionB: `React to "${pPromptA}" together`,
+      revealed: false,
+      source: "local",
+      createdAt: now,
+    };
+  }
+
+  if (context === "match_modal") {
+    return {
+      version: 1,
+      cardId,
+      context,
+      question: `剛配對同頻測試：如果今天在${pCity}遇見，你想怎麼開啟「${sharedTag}」話題？`,
+      optionA: `邊聊「${myTopic}」邊慢熱深聊 ☕️`,
+      optionB: `先分享各自在${pCity}的小故事 ✨`,
+      revealed: false,
+      source: "local",
+      createdAt: now,
+    };
+  }
+
+  if (context === "blind_1") {
+    return {
+      version: 1,
+      cardId,
+      context,
+      question: cleanPost
+        ? `盲盒第 1 關（靈感來自動態「${cleanPost}…」）：週末更想選哪一種充電？`
+        : `盲盒第 1 關（不看臉先同頻）：哪種週末節奏更像你？`,
+      optionA: `偏愛「${myVibe}」配「${myTopic}」🌙`,
+      optionB: `輕鬆約個「${sharedTag}」小探索 🌿`,
+      revealed: false,
+      source: "local",
+      createdAt: now,
+    };
+  }
+
+  if (context === "blind_3") {
+    return {
+      version: 1,
+      cardId,
+      context,
+      question: `盲盒第 3 關（快解鎖樣貌囉）：你更期待我們接下來的對話氛圍是？`,
+      optionA: `深夜節奏「${myRhythm}」聊生活細節 🎧`,
+      optionB: `從「${pPromptA}」延伸幽默互虧 😂`,
+      revealed: false,
+      source: "local",
+      createdAt: now,
+    };
+  }
+
+  return {
+    version: 1,
+    cardId,
+    context: "zero_msg",
+    question: cleanPost
+      ? `破冰二選一（參考動態「${cleanPost}…」）：第一句想先聊什麼？`
+      : `零壓力破冰題：對「${sharedTag}」跟「${partnerTopic}」，你偏向哪一邊？`,
+    optionA: `交換彼此最愛的「${sharedTag}」口袋清單`,
+    optionB: `聊聊你寫的「${pPromptA}」背後故事`,
+    revealed: false,
+    source: "local",
+    createdAt: now,
+  };
+}
+
+export function simulatePartnerIcebreakerPick(
+  person: Pick<Person, "id" | "mbti">,
+  cardId: string,
+): IcebreakerChoice {
+  return (hashPersonId(`${person.id}:${cardId}`) & 1) === 0 ? "A" : "B";
+}
+
+export function buildIcebreakerCommentary(args: {
+  person: Person;
+  card: Pick<IcebreakerCardPayload, "question" | "optionA" | "optionB">;
+  myChoice: IcebreakerChoice;
+  partnerChoice: IcebreakerChoice;
+  lang: "zh" | "en";
+}): string {
+  const { person, card, myChoice, partnerChoice, lang } = args;
+  const pName = txStr(person.name || "Friend", lang);
+  const same = myChoice === partnerChoice;
+  const pickedText = (myChoice === "A" ? card.optionA : card.optionB).slice(0, 22);
+
+  if (lang === "en") {
+    return same
+      ? `DELULU: Instant sync! Both you and ${pName} picked "${pickedText}" — ask why first!`
+      : `DELULU: Playful contrast! Compare your pick "${pickedText}" with ${pName}'s view to spark a laugh.`;
+  }
+
+  return same
+    ? `DELULU 點評：默契同頻！你和${pName}都選了「${pickedText}」，剛好順勢問問對方的細節 💜`
+    : `DELULU 點評：反差火花！你選了「${pickedText}」而${pName}選了另一邊，正好互相交換想法 ✨`;
+}
+
+export async function generateBlindRevealSummary(args: {
+  person: Person;
+  myTags: string[];
+  messages: ChatMsg[];
+  soulProfile: SoulProfile;
+  cardHistory: IcebreakerCardPayload[];
+  lang: "zh" | "en";
+}): Promise<BlindMatchSummary> {
+  const { person, myTags, messages, soulProfile, cardHistory, lang } = args;
+
+  const edge = await invokeEdgeWithTimeout<Omit<BlindMatchSummary, "source">>(
+    "generate-reply",
+    {
+      mode: "blind_summary",
+      person,
+      myTags,
+      soulProfile,
+      messages: messages.slice(-6),
+      cardHistory: cardHistory.map((c) => ({
+        question: c.question,
+        matched:
+          c.myChoice && c.partnerChoice ? c.myChoice === c.partnerChoice : undefined,
+      })),
+      lang,
+    },
+    {
+      validate: (data) =>
+        typeof data.headline === "string" &&
+        data.headline.trim().length > 0 &&
+        Array.isArray(data.highlights) &&
+        data.highlights.some((h) => typeof h === "string" && h.trim().length > 0) &&
+        typeof data.nextStep === "string" &&
+        data.nextStep.trim().length > 0 &&
+        typeof data.compatibilityTag === "string" &&
+        data.compatibilityTag.trim().length > 0,
+    },
+  );
+
+  if (edge) {
+    const cleanHighlights = edge.highlights
+      .filter((h): h is string => typeof h === "string")
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (cleanHighlights.length > 0) {
+      return {
+        headline: edge.headline.trim(),
+        highlights: cleanHighlights,
+        nextStep: edge.nextStep.trim(),
+        compatibilityTag: edge.compatibilityTag.trim(),
+        source: "edge",
+      };
+    }
+  }
+
+  const common = (person.tags ?? []).filter((t) => myTags.includes(t));
+  const sharedTag = txStr(common[0] ?? person.tags?.[0] ?? "生活", lang);
+  const pName = txStr(person.name || "Friend", lang);
+  const pCity = txStr(person.city || "台北", lang);
+  const rounds = countConversationRounds(messages);
+  const syncedCards = cardHistory.filter(
+    (c) => c.revealed && c.myChoice && c.partnerChoice && c.myChoice === c.partnerChoice,
+  ).length;
+  const totalCards = cardHistory.filter((c) => c.revealed).length;
+  const myVibe = txStr((soulProfile?.idealVibe || DEFAULT_SOUL_PROFILE.idealVibe).trim(), lang);
+
+  if (lang === "en") {
+    return {
+      source: "local",
+      compatibilityTag: syncedCards > 0 ? "Same-Wave Duo ✨" : "Spark & Contrast ⚡",
+      headline: `Unlocked ${pName} after ${Math.max(1, rounds)} genuine turns in ${pCity}!`,
+      highlights: [
+        totalCards > 0
+          ? `Icebreaker Cards: ${syncedCards}/${totalCards} synced picks before reveal`
+          : `Shared curiosity around ${sharedTag}`,
+        `Vibe check aligns with "${myVibe}" (${person.mbti})`,
+      ],
+      nextStep: `Now that I see your face ✨ want to plan a chill ${sharedTag} hangout in ${pCity}?`,
+    };
+  }
+
+  return {
+    source: "local",
+    compatibilityTag: syncedCards > 0 ? "同頻靈魂拍檔 ✨" : "互補反差火花 ⚡",
+    headline: `經歷 ${Math.max(1, rounds)} 輪零外貌濾鏡的對話，終於揭曉 ${pName}（${pCity}）！`,
+    highlights: [
+      totalCards > 0
+        ? `同步破冰卡紀錄：解鎖前完成 ${totalCards} 題（同頻命中 ${syncedCards} 題）`
+        : `共同焦點：對「${sharedTag}」很有共鳴`,
+      `頻率筆記：${person.mbti} × 你偏好的「${myVibe}」相當合拍`,
+    ],
+    nextStep: `終於看到本人啦 ✨ 剛聊到我們都喜歡${sharedTag}，在${pCity}有推薦的秘密基地嗎？`,
+  };
+}
+
+export function getActiveIcebreakerContext(args: {
+  match?: { isBlind?: boolean; blindMessagesCount?: number } | null;
+  messages: ChatMsg[];
+}): IcebreakerContext | null {
+  const { match, messages } = args;
+  const used = new Set<IcebreakerContext>(
+    messages
+      .filter((m) => m.cardPayload?.revealed)
+      .map((m) => m.cardPayload!.context),
+  );
+
+  if (match?.isBlind) {
+    const blindCount = match.blindMessagesCount ?? 0;
+    if (blindCount === 0 && !used.has("blind_1")) return "blind_1";
+    if (blindCount === 2 && !used.has("blind_3")) return "blind_3";
+    return null;
+  }
+
+  if (!messages.some((m) => m.mine) && !used.has("zero_msg") && !used.has("match_modal")) {
+    return "zero_msg";
+  }
+  return null;
 }

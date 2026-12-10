@@ -2,15 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PEOPLE } from "@/lib/mock";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  buildIcebreakerCommentary,
   DEFAULT_EDGE_TIMEOUT_MS,
   DEFAULT_SOUL_PROFILE,
   detectChatCoachStage,
   EDGE_COOLDOWN_MS,
   EXPIRING_THRESHOLD_MS,
   generateAgentSimulation,
+  generateBlindRevealSummary,
   generateChatSuggestions,
   generatePersonaReply,
+  generateSyncIcebreakerCard,
   generateTopicCapsules,
+  getActiveIcebreakerContext,
   getEdgeCircuitState,
   isDryReplyMessage,
   refreshSoulProfile,
@@ -450,6 +454,92 @@ describe("PurCC Hybrid AI Engine", () => {
       expect(caps[0].text).toContain("手沖咖啡");
       expect(caps[1].text).toContain("自在漫步");
       expect(caps.every((c) => !c.text.includes("undefined"))).toBe(true);
+    });
+  });
+
+  describe("Unified Sync Icebreaker Card & Blind Reveal Summary", () => {
+    it("generates distinct cards across match_modal, zero_msg, blind_1, and blind_3 using SoulProfile & latest post", async () => {
+      const args = {
+        person: { ...person, tags: [] },
+        myTags: [],
+        mySoulProfile: { ...DEFAULT_SOUL_PROFILE, favoriteTopics: "手沖咖啡", rhythm: "夜貓閱讀" },
+        latestPostText: "巷口新開了一家爵士黑膠店",
+        lang: "zh" as const,
+      };
+
+      const modalCard = await generateSyncIcebreakerCard({ ...args, context: "match_modal" });
+      const zeroCard = await generateSyncIcebreakerCard({ ...args, context: "zero_msg" });
+      const blind1 = await generateSyncIcebreakerCard({ ...args, context: "blind_1" });
+      const blind3 = await generateSyncIcebreakerCard({ ...args, context: "blind_3" });
+
+      expect(modalCard.question).not.toContain("undefined");
+      expect(zeroCard.question).toContain("巷口新開");
+      expect(blind1.question).toContain("巷口新開");
+      expect(blind1.question).not.toBe(blind3.question);
+      expect(blind1.optionA).not.toBe(blind3.optionA);
+      expect(blind3.question).not.toContain("undefined");
+    });
+
+    it("builds sync vs contrast commentary, BlindRevealSummary, and selects active card context accurately", async () => {
+      const card = await generateSyncIcebreakerCard({
+        person,
+        myTags: ["咖啡控"],
+        mySoulProfile: DEFAULT_SOUL_PROFILE,
+        context: "blind_1",
+        lang: "zh",
+      });
+
+      const syncNote = buildIcebreakerCommentary({
+        person,
+        card,
+        myChoice: "A",
+        partnerChoice: "A",
+        lang: "zh",
+      });
+      const contrastNote = buildIcebreakerCommentary({
+        person,
+        card,
+        myChoice: "A",
+        partnerChoice: "B",
+        lang: "en",
+      });
+      expect(syncNote).toContain("默契同頻");
+      expect(contrastNote).toMatch(/contrast/i);
+
+      expect(getActiveIcebreakerContext({ match: { isBlind: false }, messages: [] })).toBe("zero_msg");
+      expect(
+        getActiveIcebreakerContext({
+          match: { isBlind: false },
+          messages: [{ id: "m1", text: "hi", mine: true, createdAt: 1 }],
+        }),
+      ).toBeNull();
+      expect(getActiveIcebreakerContext({ match: { isBlind: true, blindMessagesCount: 0 }, messages: [] })).toBe("blind_1");
+      expect(getActiveIcebreakerContext({ match: { isBlind: true, blindMessagesCount: 1 }, messages: [] })).toBeNull();
+      expect(getActiveIcebreakerContext({ match: { isBlind: true, blindMessagesCount: 2 }, messages: [] })).toBe("blind_3");
+
+      const revealedBlind1 = { ...card, myChoice: "A" as const, partnerChoice: "A" as const, revealed: true };
+      expect(
+        getActiveIcebreakerContext({
+          match: { isBlind: true, blindMessagesCount: 0 },
+          messages: [{ id: "c1", text: "card", mine: true, createdAt: 1, cardPayload: revealedBlind1 }],
+        }),
+      ).toBeNull();
+
+      const summary = await generateBlindRevealSummary({
+        person,
+        myTags: ["咖啡控"],
+        messages: [
+          { id: "m1", text: "hi", mine: true, createdAt: 1, cardPayload: revealedBlind1 },
+          { id: "m2", text: "hey", mine: false, createdAt: 2 },
+        ],
+        soulProfile: DEFAULT_SOUL_PROFILE,
+        cardHistory: [revealedBlind1],
+        lang: "zh",
+      });
+      expect(summary.compatibilityTag.length).toBeGreaterThan(0);
+      expect(summary.headline.length).toBeGreaterThan(0);
+      expect(summary.highlights.some((h) => h.includes("1 題"))).toBe(true);
+      expect(summary.nextStep.length).toBeGreaterThan(0);
     });
   });
 });
