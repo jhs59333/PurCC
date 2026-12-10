@@ -296,6 +296,45 @@ const DEFAULT_PRIVACY: PrivacySettings = {
 
 export type AuthMode = "demo" | "supabase";
 
+export type PresenceActivity = "online" | "typing" | "recording";
+
+export type UserPresence = {
+  userId: string;
+  status: PresenceActivity;
+  activeMatchId?: string | null;
+  updatedAt: number;
+};
+
+export type CloudFeedDelta =
+  | { type: "post_insert"; post: FeedPost }
+  | { type: "post_delete"; postId: string }
+  | { type: "comment_insert"; postId: string; comment: PostComment }
+  | { type: "comment_delete"; postId: string; commentId: string }
+  | { type: "like_insert"; postId: string; userId: string; isMine: boolean }
+  | { type: "like_delete"; postId: string; userId: string; isMine: boolean };
+
+export type CloudMatchEvent =
+  | { type: "upsert"; matchId: string; partnerId: string; match: MatchRecord }
+  | { type: "delete"; matchId: string; partnerId?: string };
+
+export function canBroadcastPresence(privacy: PrivacySettings): boolean {
+  return Boolean(privacy.showOnline) && !privacy.incognito;
+}
+
+export function isPersonVisibleOnline(
+  personId: string,
+  onlineByUserId: Record<string, UserPresence>,
+  privacy: PrivacySettings,
+  authMode: AuthMode,
+): boolean {
+  if (!canBroadcastPresence(privacy)) return false;
+  if (onlineByUserId[personId]) return true;
+  if (authMode === "supabase" && !personId.startsWith("p")) return false;
+  let sum = 0;
+  for (let i = 0; i < personId.length; i++) sum += personId.charCodeAt(i);
+  return sum % 3 !== 2;
+}
+
 export function mergePeople(cloudPeople: Person[]): Person[] {
   if (!cloudPeople.length) return PEOPLE;
   const seen = new Set(cloudPeople.map((p) => p.id));
@@ -326,6 +365,11 @@ function createInitialState() {
     planExpiresAt: null as number | null,
     soulProfile: { ...DEFAULT_SOUL_PROFILE },
     agentEnabled: true,
+    onlineByUserId: {} as Record<string, UserPresence>,
+    localChatActivity: {
+      matchId: null as string | null,
+      status: "online" as PresenceActivity,
+    },
     ...createInitialDemoData(),
   };
 }
@@ -358,9 +402,14 @@ export type CloudHydratePayload = {
 export type State = ReturnType<typeof createInitialState> & {
   setCloudSession: (user: { id: string; email: string } | null) => void;
   setCloudPeople: (people: Person[]) => void;
+  mergeCloudProfile: (person: Person) => void;
+  setOnlineByUserId: (onlineByUserId: Record<string, UserPresence>) => void;
+  setLocalChatActivity: (matchId: string | null, status: PresenceActivity) => void;
   setMatchId: (personId: string, matchId: string) => void;
   hydrateFromCloud: (payload: CloudHydratePayload) => void;
   setPostsFromCloud: (posts: FeedPost[]) => void;
+  applyCloudFeedDelta: (delta: CloudFeedDelta) => void;
+  applyCloudMatchEvent: (event: CloudMatchEvent) => void;
   upsertCloudMessage: (personId: string, msg: ChatMsg, markRead?: boolean) => void;
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
@@ -436,9 +485,27 @@ export const useApp = create<State>()(
                 cloudPeople: [],
                 matchIdByPerson: {},
                 replyPaceByPerson: {},
+                onlineByUserId: {},
+                localChatActivity: { matchId: null, status: "online" },
               },
         ),
       setCloudPeople: (cloudPeople) => set({ cloudPeople }),
+      mergeCloudProfile: (person) =>
+        set((s) => {
+          const exists = s.cloudPeople.some((p) => p.id === person.id);
+          return {
+            cloudPeople: exists
+              ? s.cloudPeople.map((p) => (p.id === person.id ? person : p))
+              : [person, ...s.cloudPeople],
+          };
+        }),
+      setOnlineByUserId: (onlineByUserId) => set({ onlineByUserId }),
+      setLocalChatActivity: (matchId, status) =>
+        set((s) =>
+          s.localChatActivity.matchId === matchId && s.localChatActivity.status === status
+            ? s
+            : { localChatActivity: { matchId, status } },
+        ),
       setMatchId: (personId, matchId) =>
         set((s) => ({
           matchIdByPerson: { ...s.matchIdByPerson, [personId]: matchId },
@@ -480,10 +547,172 @@ export const useApp = create<State>()(
           posts: payload.posts !== undefined ? payload.posts : s.posts,
         })),
       setPostsFromCloud: (posts) => set({ posts }),
+      applyCloudFeedDelta: (delta) =>
+        set((s) => {
+          if (delta.type === "post_insert") {
+            if (s.posts.some((p) => p.id === delta.post.id)) return s;
+            if (delta.post.authorId === undefined) {
+              const optIdx = s.posts.findIndex(
+                (p) =>
+                  p.id.startsWith("post_") &&
+                  p.text.trim() === delta.post.text.trim() &&
+                  Math.abs(p.createdAt - delta.post.createdAt) < 15_000,
+              );
+              if (optIdx >= 0) {
+                const nextPosts = [...s.posts];
+                nextPosts[optIdx] = {
+                  ...s.posts[optIdx],
+                  id: delta.post.id,
+                  createdAt: delta.post.createdAt,
+                };
+                return { posts: nextPosts };
+              }
+            }
+            return { posts: [delta.post, ...s.posts] };
+          }
+          if (delta.type === "post_delete") {
+            return { posts: s.posts.filter((p) => p.id !== delta.postId) };
+          }
+          if (delta.type === "comment_insert") {
+            return {
+              posts: s.posts.map((p) => {
+                if (p.id !== delta.postId) return p;
+                if (p.commentsList.some((c) => c.id === delta.comment.id)) return p;
+                const optIdx = p.commentsList.findIndex(
+                  (c) =>
+                    c.id.startsWith("cmt_") &&
+                    c.text.trim() === delta.comment.text.trim() &&
+                    Math.abs(c.createdAt - delta.comment.createdAt) < 15_000,
+                );
+                if (optIdx >= 0) {
+                  const nextComments = [...p.commentsList];
+                  nextComments[optIdx] = delta.comment;
+                  return { ...p, commentsList: nextComments };
+                }
+                return { ...p, commentsList: [...p.commentsList, delta.comment] };
+              }),
+            };
+          }
+          if (delta.type === "comment_delete") {
+            return {
+              posts: s.posts.map((p) =>
+                p.id === delta.postId
+                  ? {
+                      ...p,
+                      commentsList: p.commentsList.filter((c) => c.id !== delta.commentId),
+                    }
+                  : p,
+              ),
+            };
+          }
+          if (delta.type === "like_insert") {
+            return {
+              posts: s.posts.map((p) => {
+                if (p.id !== delta.postId) return p;
+                if (delta.isMine && p.liked) return p;
+                return {
+                  ...p,
+                  likes: p.likes + 1,
+                  liked: p.liked || delta.isMine,
+                };
+              }),
+            };
+          }
+          if (delta.type === "like_delete") {
+            return {
+              posts: s.posts.map((p) => {
+                if (p.id !== delta.postId) return p;
+                if (delta.isMine && !p.liked) return p;
+                return {
+                  ...p,
+                  likes: Math.max(0, p.likes - 1),
+                  liked: delta.isMine ? false : p.liked,
+                };
+              }),
+            };
+          }
+          return s;
+        }),
+      applyCloudMatchEvent: (event) =>
+        set((s) => {
+          if (event.type === "delete") {
+            const partnerId =
+              event.partnerId ??
+              Object.entries(s.matchIdByPerson).find(([, mId]) => mId === event.matchId)?.[0];
+            if (!partnerId) return s;
+            const nextMap = { ...s.matchIdByPerson };
+            delete nextMap[partnerId];
+            return {
+              matches: s.matches.filter((m) => m.personId !== partnerId),
+              matchIdByPerson: nextMap,
+            };
+          }
+
+          const nextMap = { ...s.matchIdByPerson, [event.partnerId]: event.matchId };
+          const existingIdx = s.matches.findIndex((m) => m.personId === event.partnerId);
+          if (existingIdx >= 0) {
+            const cur = s.matches[existingIdx];
+            const nextMatches = [...s.matches];
+            nextMatches[existingIdx] = {
+              ...cur,
+              expiresAt: event.match.expiresAt,
+              extended: event.match.extended,
+              isBlind: event.match.isBlind,
+              blindMessagesCount: event.match.blindMessagesCount,
+              mode: event.match.mode,
+            };
+            return { matches: nextMatches, matchIdByPerson: nextMap };
+          }
+
+          const partner = mergePeople(s.cloudPeople).find((p) => p.id === event.partnerId);
+          const notif: NotificationItem = {
+            id: genId("notif"),
+            type: "match",
+            text: `你和${partner?.name ?? "新朋友"}配對成功！`,
+            createdAt: Date.now(),
+            read: false,
+            targetPath: `/chat/${event.partnerId}`,
+          };
+          return {
+            matches: [event.match, ...s.matches],
+            matchIdByPerson: nextMap,
+            admirerIds: s.admirerIds.filter((id) => id !== event.partnerId),
+            notifications: [notif, ...s.notifications].slice(0, 30),
+          };
+        }),
       upsertCloudMessage: (personId, msg, markRead = false) =>
         set((s) => {
           const existing = s.messagesByPerson[personId] ?? [];
-          if (existing.some((m) => m.id === msg.id)) return s;
+          const existingIdx = existing.findIndex((m) => m.id === msg.id);
+          if (existingIdx >= 0) {
+            const prev = existing[existingIdx];
+            const nextRead = msg.read ?? prev.read;
+            const nextLoved = msg.loved ?? prev.loved;
+            const nextText = msg.text ?? prev.text;
+            const nextCard = msg.cardPayload ?? prev.cardPayload;
+            if (
+              prev.loved === nextLoved &&
+              prev.read === nextRead &&
+              prev.text === nextText &&
+              JSON.stringify(prev.cardPayload) === JSON.stringify(nextCard)
+            ) {
+              return s;
+            }
+            const nextMsgs = [...existing];
+            nextMsgs[existingIdx] = {
+              ...prev,
+              text: nextText,
+              loved: nextLoved,
+              read: nextRead,
+              cardPayload: nextCard,
+            };
+            return {
+              messagesByPerson: {
+                ...s.messagesByPerson,
+                [personId]: nextMsgs,
+              },
+            };
+          }
           const now = Date.now();
           const hasMatch = s.matches.some((m) => m.personId === personId);
           const nextMatches = hasMatch
@@ -971,6 +1200,9 @@ export const useApp = create<State>()(
             !Array.isArray(persisted.replyPaceByPerson)
               ? persisted.replyPaceByPerson
               : currentState.replyPaceByPerson,
+          // Keep Realtime presence ephemeral (never hydrate stale online/typing state from localStorage)
+          onlineByUserId: {},
+          localChatActivity: { matchId: null, status: "online" },
           privacy: {
             ...DEFAULT_PRIVACY,
             ...(persisted.privacy ?? {}),

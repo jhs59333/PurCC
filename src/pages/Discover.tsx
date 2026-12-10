@@ -12,7 +12,7 @@ import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
 import { ALL_TAGS, CITIES, ME, PEOPLE, type Person } from "@/lib/mock";
-import { mergePeople, useApp } from "@/lib/store";
+import { isPersonVisibleOnline, mergePeople, useApp } from "@/lib/store";
 import {
   generateSyncIcebreakerCard,
   type IcebreakerCardPayload,
@@ -99,6 +99,8 @@ export default function Discover() {
     quizPersona,
     preferenceWeights,
     replyPaceByPerson,
+    onlineByUserId,
+    privacy,
     soulProfile,
     posts,
     matchIdByPerson,
@@ -257,6 +259,10 @@ export default function Discover() {
   const top = topItem?.person;
   const topBreakdown = topItem?.breakdown;
   const next2 = stack.slice(1, 3);
+  const topOnline =
+    !!top &&
+    mode !== "blind" &&
+    isPersonVisibleOnline(top.id, onlineByUserId, privacy, authMode);
 
   const localCount = useMemo(
     () => stack.filter((p) => p.city === city).length,
@@ -667,6 +673,15 @@ export default function Discover() {
                   {mode === "passport" && (
                     <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/55 text-white backdrop-blur border border-white/15">
                       <MapPin className="h-3 w-3 text-primary-glow" /> {tx(top.city)}
+                    </span>
+                  )}
+                  {topOnline && (
+                    <span
+                      data-testid="discover-online-badge"
+                      className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/80 text-white backdrop-blur font-medium"
+                    >
+                      <span className="h-2 w-2 rounded-full bg-white animate-pulse-dot" />
+                      {t("在線中", "Online")}
                     </span>
                   )}
                   {topBreakdown?.explored && (

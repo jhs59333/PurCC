@@ -5,7 +5,11 @@ import {
   isCloudConfigured,
   mapMessageRow,
   profileRowToPerson,
+  subscribeToCloudFeed,
+  subscribeToCloudMatches,
+  subscribeToCloudMessages,
   subscribeToIcebreakerChannel,
+  subscribeToPresenceChannel,
 } from "@/lib/backend";
 import { mergePeople, useApp } from "@/lib/store";
 import { PEOPLE } from "@/lib/mock";
@@ -261,5 +265,127 @@ describe("PurCC Supabase backend & dual-mode store", () => {
 
     sub.unsubscribe();
     expect(removeSpy).toHaveBeenCalledWith(mockChannel);
+  });
+
+  it("subscribes incrementally to messages UPDATE, matches, feed deltas, and Presence", async () => {
+    const handlers: { filter: Record<string, unknown>; cb: (p: unknown) => void }[] = [];
+    let presenceStateMock: Record<string, unknown[]> = {};
+    const mockChannel = {
+      on: vi.fn((kind: string, filter: Record<string, unknown>, cb: (p: unknown) => void) => {
+        handlers.push({ filter: { ...filter, kind }, cb });
+        return mockChannel;
+      }),
+      subscribe: vi.fn(() => mockChannel),
+      track: vi.fn().mockResolvedValue("ok"),
+      untrack: vi.fn().mockResolvedValue("ok"),
+      presenceState: vi.fn(() => presenceStateMock),
+    };
+    const channelSpy = vi.spyOn(supabase, "channel").mockReturnValue(mockChannel as never);
+    const removeSpy = vi.spyOn(supabase, "removeChannel").mockResolvedValue("ok" as never);
+
+    // 1) Messages INSERT + UPDATE
+    const inserts: unknown[] = [];
+    const updates: unknown[] = [];
+    const unsubMsgs = subscribeToCloudMessages(
+      "m-1",
+      "me-uuid",
+      (m) => inserts.push(m),
+      (m) => updates.push(m),
+    );
+    const updateListener = handlers.find(
+      (h) => h.filter.table === "messages" && h.filter.event === "UPDATE",
+    );
+    expect(updateListener).toBeDefined();
+    updateListener?.cb({
+      new: {
+        id: "msg-99",
+        match_id: "m-1",
+        sender_id: "me-uuid",
+        content: "hello",
+        loved: true,
+        audio_url: null,
+        audio_sec: null,
+        card_payload: null,
+        post_quote: null,
+        read_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+    });
+    expect(updates).toHaveLength(1);
+    expect((updates[0] as { loved?: boolean; read?: boolean }).loved).toBe(true);
+    expect((updates[0] as { read?: boolean }).read).toBe(true);
+    unsubMsgs();
+
+    // 2) Matches user_a + user_b incremental upsert & delete
+    handlers.length = 0;
+    const matchEvents: unknown[] = [];
+    const unsubMatches = subscribeToCloudMatches("me-uuid", (ev) => matchEvents.push(ev));
+    expect(handlers.some((h) => h.filter.filter === "user_a=eq.me-uuid")).toBe(true);
+    expect(handlers.some((h) => h.filter.filter === "user_b=eq.me-uuid")).toBe(true);
+    handlers[0].cb({
+      eventType: "INSERT",
+      new: {
+        id: "m-new",
+        user_a: "me-uuid",
+        user_b: "other-uuid",
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        extended: false,
+        is_blind: false,
+        blind_messages_count: 0,
+        mode: "normal",
+      },
+      old: {},
+    });
+    expect(matchEvents).toHaveLength(1);
+    unsubMatches();
+
+    // 3) Incremental feed deltas without calling profiles table for own post
+    handlers.length = 0;
+    const deltas: unknown[] = [];
+    const unsubFeed = subscribeToCloudFeed("me-uuid", (d) => deltas.push(d));
+    const postDelete = handlers.find(
+      (h) => h.filter.table === "posts" && h.filter.event === "DELETE",
+    );
+    postDelete?.cb({ old: { id: "post-del-1" } });
+    const likeInsert = handlers.find(
+      (h) => h.filter.table === "post_likes" && h.filter.event === "INSERT",
+    );
+    likeInsert?.cb({ new: { post_id: "p1", user_id: "me-uuid" } });
+    expect(deltas).toEqual([
+      { type: "post_delete", postId: "post-del-1" },
+      { type: "like_insert", postId: "p1", userId: "me-uuid", isMine: true },
+    ]);
+    unsubFeed();
+
+    // 4) Presence channel sync (excludes self) + track/untrack
+    handlers.length = 0;
+    let latestPresence: Record<string, unknown> = {};
+    const pres = subscribeToPresenceChannel("me-uuid", (map) => {
+      latestPresence = map;
+    });
+    expect(channelSpy).toHaveBeenCalledWith("purcc-presence-global", {
+      config: { presence: { key: "me-uuid" } },
+    });
+    presenceStateMock = {
+      "me-uuid": [{ status: "online", updatedAt: 100 }],
+      "partner-uuid": [{ status: "typing", activeMatchId: "m-1", updatedAt: 200 }],
+    };
+    const syncListener = handlers.find((h) => h.filter.kind === "presence");
+    syncListener?.cb({});
+    expect(latestPresence).toEqual({
+      "partner-uuid": {
+        userId: "partner-uuid",
+        status: "typing",
+        activeMatchId: "m-1",
+        updatedAt: 200,
+      },
+    });
+    await pres.track({ status: "online", activeMatchId: null, updatedAt: 300 });
+    await pres.untrack();
+    expect(mockChannel.track).toHaveBeenCalledTimes(1);
+    expect(mockChannel.untrack).toHaveBeenCalledTimes(1);
+    pres.unsubscribe();
+    expect(removeSpy).toHaveBeenCalled();
   });
 });

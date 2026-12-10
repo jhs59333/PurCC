@@ -71,7 +71,7 @@ export default function Agent() {
   const [running, setRunning] = useState(false);
   const [openSoul, setOpenSoul] = useState(true);
   const [openRec, setOpenRec] = useState<string | null>(null);
-  const [scanSeed, setScanSeed] = useState(() => (Date.now() & 0xffffffff) >>> 0);
+  const [scanSeed, setScanSeed] = useState(1);
   const [editingSoul, setEditingSoul] = useState(false);
   const [soulDraft, setSoulDraft] = useState<SoulProfile>(soulProfile);
 

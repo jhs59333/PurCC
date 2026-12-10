@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { PEOPLE } from "@/lib/mock";
 import { COLD_START_PRIOR, normalizePreferenceWeights } from "@/lib/matching";
-import { useApp } from "@/lib/store";
+import {
+  canBroadcastPresence,
+  isPersonVisibleOnline,
+  useApp,
+} from "@/lib/store";
 
 describe("PurCC useApp store", () => {
   beforeEach(() => {
@@ -268,5 +272,103 @@ describe("PurCC useApp store", () => {
     // Second rescue attempt is blocked
     const second = useApp.getState().rescueMatchWithCapsule("p0");
     expect(second.rescued).toBe(false);
+  });
+
+  it("enforces privacy rules for Presence and handles incremental message, match, and feed deltas", () => {
+    expect(canBroadcastPresence({ showCity: true, showOnline: true, incognito: false })).toBe(true);
+    expect(canBroadcastPresence({ showCity: true, showOnline: false, incognito: false })).toBe(false);
+    expect(canBroadcastPresence({ showCity: true, showOnline: true, incognito: true })).toBe(false);
+
+    const onlineMap = {
+      "cloud-p1": { userId: "cloud-p1", status: "online" as const, updatedAt: Date.now() },
+    };
+    expect(
+      isPersonVisibleOnline("cloud-p1", onlineMap, { showCity: true, showOnline: true, incognito: false }, "supabase"),
+    ).toBe(true);
+    expect(
+      isPersonVisibleOnline("cloud-p1", onlineMap, { showCity: true, showOnline: true, incognito: true }, "supabase"),
+    ).toBe(false);
+    expect(
+      isPersonVisibleOnline("cloud-offline", onlineMap, { showCity: true, showOnline: true, incognito: false }, "supabase"),
+    ).toBe(false);
+
+    // upsertCloudMessage patches loved & read in place without bumping unread
+    useApp.getState().upsertCloudMessage(
+      "cloud-p1",
+      { id: "m-rt-1", text: "Hi!", mine: true, loved: false, read: false, createdAt: 1000 },
+      false,
+    );
+    const initialUnread = useApp.getState().matches.find((m) => m.personId === "cloud-p1")?.unread;
+    useApp.getState().upsertCloudMessage(
+      "cloud-p1",
+      { id: "m-rt-1", text: "Hi!", mine: true, loved: true, read: true, createdAt: 1000 },
+      false,
+    );
+    const msgs = useApp.getState().messagesByPerson["cloud-p1"] ?? [];
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].loved).toBe(true);
+    expect(msgs[0].read).toBe(true);
+    expect(useApp.getState().matches.find((m) => m.personId === "cloud-p1")?.unread).toBe(initialUnread);
+
+    // applyCloudMatchEvent upsert & delete (via matchId reverse lookup)
+    useApp.getState().applyCloudMatchEvent({
+      type: "upsert",
+      matchId: "match-uuid-99",
+      partnerId: "cloud-p2",
+      match: { personId: "cloud-p2", matchedAt: 1000, expiresAt: 2000, unread: 0, mode: "normal" },
+    });
+    expect(useApp.getState().matchIdByPerson["cloud-p2"]).toBe("match-uuid-99");
+    expect(useApp.getState().matches.some((m) => m.personId === "cloud-p2")).toBe(true);
+
+    useApp.getState().applyCloudMatchEvent({
+      type: "upsert",
+      matchId: "match-uuid-99",
+      partnerId: "cloud-p2",
+      match: { personId: "cloud-p2", matchedAt: 1000, expiresAt: 9999, extended: true, unread: 0 },
+    });
+    expect(useApp.getState().matches.find((m) => m.personId === "cloud-p2")?.extended).toBe(true);
+
+    useApp.getState().applyCloudMatchEvent({ type: "delete", matchId: "match-uuid-99" });
+    expect(useApp.getState().matches.some((m) => m.personId === "cloud-p2")).toBe(false);
+    expect(useApp.getState().matchIdByPerson["cloud-p2"]).toBeUndefined();
+
+    // applyCloudFeedDelta insert, like (no optimistic double-count), comment, delete
+    useApp.getState().applyCloudFeedDelta({
+      type: "post_insert",
+      post: {
+        id: "cloud-post-1",
+        authorId: "cloud-p2",
+        author: "Ken",
+        avatar: "🦊",
+        createdAt: Date.now(),
+        text: "Incremental feed hello",
+        likes: 0,
+        liked: false,
+        commentsList: [],
+      },
+    });
+    expect(useApp.getState().posts[0].id).toBe("cloud-post-1");
+
+    useApp.getState().applyCloudFeedDelta({ type: "like_insert", postId: "cloud-post-1", userId: "me", isMine: true });
+    useApp.getState().applyCloudFeedDelta({ type: "like_insert", postId: "cloud-post-1", userId: "me", isMine: true });
+    expect(useApp.getState().posts[0].likes).toBe(1);
+    expect(useApp.getState().posts[0].liked).toBe(true);
+
+    useApp.getState().applyCloudFeedDelta({
+      type: "comment_insert",
+      postId: "cloud-post-1",
+      comment: { id: "cmt-cloud-1", author: "Ken", avatar: "🦊", text: "Nice!", createdAt: Date.now() },
+    });
+    expect(useApp.getState().posts[0].commentsList).toHaveLength(1);
+
+    useApp.getState().applyCloudFeedDelta({ type: "comment_delete", postId: "cloud-post-1", commentId: "cmt-cloud-1" });
+    expect(useApp.getState().posts[0].commentsList).toHaveLength(0);
+
+    useApp.getState().applyCloudFeedDelta({ type: "like_delete", postId: "cloud-post-1", userId: "me", isMine: true });
+    expect(useApp.getState().posts[0].likes).toBe(0);
+    expect(useApp.getState().posts[0].liked).toBe(false);
+
+    useApp.getState().applyCloudFeedDelta({ type: "post_delete", postId: "cloud-post-1" });
+    expect(useApp.getState().posts.some((p) => p.id === "cloud-post-1")).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   fetchCloudDiscoverData,
@@ -7,9 +7,17 @@ import {
   fetchCloudProfile,
   fetchCloudReplyPaceSignals,
   isCloudConfigured,
+  profileRowToPerson,
   subscribeToCloudFeed,
+  subscribeToCloudMatches,
+  subscribeToPresenceChannel,
 } from "@/lib/backend";
-import { useApp, type PlanTier, type PrivacySettings } from "@/lib/store";
+import {
+  canBroadcastPresence,
+  useApp,
+  type PlanTier,
+  type PrivacySettings,
+} from "@/lib/store";
 import type { SoulProfile } from "@/lib/aiEngine";
 
 async function syncAllForUser(userId: string, email: string) {
@@ -87,6 +95,9 @@ async function syncAllForUser(userId: string, email: string) {
 export function CloudSyncProvider() {
   const authMode = useApp((s) => s.authMode);
   const cloudUserId = useApp((s) => s.cloudUserId);
+  const privacy = useApp((s) => s.privacy);
+  const localChatActivity = useApp((s) => s.localChatActivity);
+  const presenceRef = useRef<ReturnType<typeof subscribeToPresenceChannel> | null>(null);
 
   useEffect(() => {
     if (!isCloudConfigured()) return;
@@ -121,14 +132,63 @@ export function CloudSyncProvider() {
     };
   }, []);
 
+  // Incremental subscriptions for Community feed, Matches lifecycle, and Global Presence
   useEffect(() => {
-    if (authMode !== "supabase" || !cloudUserId) return;
-    return subscribeToCloudFeed(() => {
-      fetchCloudPosts(cloudUserId)
-        .then((posts) => useApp.getState().setPostsFromCloud(posts))
-        .catch(() => {});
+    if (authMode !== "supabase" || !cloudUserId) {
+      presenceRef.current = null;
+      return;
+    }
+
+    const unsubFeed = subscribeToCloudFeed(cloudUserId, (delta) => {
+      useApp.getState().applyCloudFeedDelta(delta);
     });
+
+    const unsubMatches = subscribeToCloudMatches(cloudUserId, (ev) => {
+      useApp.getState().applyCloudMatchEvent(ev);
+      if (
+        ev.type === "upsert" &&
+        !useApp.getState().cloudPeople.some((p) => p.id === ev.partnerId)
+      ) {
+        fetchCloudProfile(ev.partnerId)
+          .then((row) => {
+            if (row) useApp.getState().mergeCloudProfile(profileRowToPerson(row));
+          })
+          .catch(() => {});
+      }
+    });
+
+    const presence = subscribeToPresenceChannel(cloudUserId, (onlineMap) => {
+      useApp.getState().setOnlineByUserId(onlineMap);
+    });
+    presenceRef.current = presence;
+
+    return () => {
+      presenceRef.current = null;
+      unsubFeed();
+      unsubMatches();
+      presence.unsubscribe();
+    };
   }, [authMode, cloudUserId]);
+
+  // Privacy-guarded Presence broadcast: strictly honor privacy.showOnline & privacy.incognito
+  useEffect(() => {
+    if (authMode !== "supabase" || !cloudUserId || !presenceRef.current) return;
+    if (!canBroadcastPresence(privacy)) {
+      presenceRef.current.untrack();
+      return;
+    }
+    presenceRef.current.track({
+      status: localChatActivity.status,
+      activeMatchId: localChatActivity.matchId,
+      updatedAt: Date.now(),
+    });
+  }, [
+    authMode,
+    cloudUserId,
+    privacy,
+    localChatActivity.matchId,
+    localChatActivity.status,
+  ]);
 
   return null;
 }

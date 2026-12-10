@@ -5,7 +5,12 @@ import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { mergePeople, useApp } from "@/lib/store";
+import {
+  canBroadcastPresence,
+  isPersonVisibleOnline,
+  mergePeople,
+  useApp,
+} from "@/lib/store";
 import { computeDynamicWarmth } from "@/lib/matching";
 import { ensureCloudMatch, recordCloudSwipe } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
@@ -23,9 +28,11 @@ export default function Matches() {
     cloudUserId,
     cloudPeople,
     matches,
+    matchIdByPerson,
     messagesByPerson,
     blocked,
     privacy,
+    onlineByUserId,
     admirerIds,
     plan,
     acceptAdmirer,
@@ -252,6 +259,24 @@ export default function Matches() {
               <ul className="space-y-1">
                 {visibleMatches.map(({ m, person, lastMsg, latestAt, remainHours, blindLocked }, i) => {
                   const preview = lastMsg ? tx(lastMsg.text) : t("配對成功，打聲招呼吧 👋", "Matched! Say hello 👋");
+                  const isOnline = isPersonVisibleOnline(
+                    person.id,
+                    onlineByUserId,
+                    privacy,
+                    authMode,
+                  );
+                  const partnerPresence = canBroadcastPresence(privacy)
+                    ? onlineByUserId[person.id]
+                    : undefined;
+                  const partnerMatchId = matchIdByPerson[person.id];
+                  const activeHere =
+                    !partnerPresence?.activeMatchId ||
+                    !partnerMatchId ||
+                    partnerPresence.activeMatchId === partnerMatchId;
+                  const isTypingNow = activeHere && partnerPresence?.status === "typing";
+                  const isRecordingNow =
+                    activeHere && partnerPresence?.status === "recording";
+
                   return (
                     <li key={person.id} style={{ animationDelay: `${i * 50}ms` }} className="animate-slide-up">
                       <div
@@ -270,8 +295,11 @@ export default function Matches() {
                             className={`absolute inset-0 w-full h-full object-cover ${blindLocked ? "blur-sm scale-110" : ""}`}
                           />
                           {blindLocked && <span className="absolute inset-0 grid place-items-center text-base">🎭</span>}
-                          {privacy.showOnline && i % 3 === 0 && (
-                            <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-success border-2 border-background animate-pulse-dot" />
+                          {isOnline && (
+                            <span
+                              data-testid={`matches-online-dot-${person.id}`}
+                              className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-success border-2 border-background animate-pulse-dot"
+                            />
                           )}
                         </Link>
                         <Link to={`/chat/${person.id}`} className="flex-1 min-w-0">
@@ -298,7 +326,19 @@ export default function Matches() {
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <p className="text-xs text-muted-foreground truncate">{preview}</p>
+                            <p
+                              className={`text-xs truncate ${
+                                isRecordingNow || isTypingNow
+                                  ? "text-emerald-400 font-medium"
+                                  : "text-muted-foreground"
+                              }`}
+                            >
+                              {isRecordingNow
+                                ? t("🎤 正在錄音中…", "🎤 Recording…")
+                                : isTypingNow
+                                  ? t("✍️ 正在輸入中…", "✍️ Typing…")
+                                  : preview}
+                            </p>
                             <span
                               className={`shrink-0 text-[10px] flex items-center gap-0.5 ${
                                 remainHours < 4 ? "text-rose font-semibold" : "text-warning"

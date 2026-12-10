@@ -9,11 +9,15 @@ import type { ReplyPaceSignal, ReplyPaceTier } from "@/lib/matching";
 import { PEOPLE, type Person } from "@/lib/mock";
 import type {
   ChatMsg,
+  CloudFeedDelta,
+  CloudMatchEvent,
   DiscoverMode,
   FeedPost,
   MatchRecord,
   PostQuote,
+  PresenceActivity,
   SwipeKind,
+  UserPresence,
 } from "@/lib/store";
 
 const FALLBACK_COLORS = [
@@ -267,13 +271,135 @@ export async function addCloudPostComment(
   if (error) throw error;
 }
 
-export function subscribeToCloudFeed(onChange: () => void): () => void {
+export function subscribeToCloudFeed(
+  myUserId: string,
+  onDelta: (delta: CloudFeedDelta) => void,
+): () => void {
+  const authorNameCache = new Map<string, string>();
+
+  const resolveAuthorName = async (authorId: string): Promise<string> => {
+    if (authorId === myUserId) return "我";
+    const cached = authorNameCache.get(authorId);
+    if (cached) return cached;
+    try {
+      const profile = await fetchCloudProfile(authorId);
+      const name = profile?.nickname || "PurCCer";
+      authorNameCache.set(authorId, name);
+      return name;
+    } catch {
+      return "PurCCer";
+    }
+  };
+
   const channel = supabase
     .channel("purcc-feed-realtime")
-    .on("postgres_changes", { event: "*", schema: "public", table: "posts" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "post_comments" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "post_likes" }, onChange)
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "posts" },
+      async (payload) => {
+        const row = payload.new as Tables<"posts">;
+        if (!row?.id || !row.author_id) return;
+        const isSelf = row.author_id === myUserId;
+        const author = isSelf ? "我" : await resolveAuthorName(row.author_id);
+        onDelta({
+          type: "post_insert",
+          post: {
+            id: row.id,
+            authorId: isSelf ? undefined : row.author_id,
+            author,
+            avatar: isSelf
+              ? "💜"
+              : FALLBACK_AVATARS[hashIndex(row.author_id, FALLBACK_AVATARS.length)],
+            createdAt: new Date(row.created_at).getTime(),
+            text: row.text,
+            likes: 0,
+            liked: false,
+            activityTag: row.activity_tag ?? undefined,
+            imageUrl: row.image_url ?? undefined,
+            commentsList: [],
+          },
+        });
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "DELETE", schema: "public", table: "posts" },
+      (payload) => {
+        const oldRow = payload.old as Partial<Tables<"posts">>;
+        if (oldRow?.id) {
+          onDelta({ type: "post_delete", postId: oldRow.id });
+        }
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "post_comments" },
+      async (payload) => {
+        const row = payload.new as Tables<"post_comments">;
+        if (!row?.id || !row.post_id || !row.author_id) return;
+        const isSelf = row.author_id === myUserId;
+        const author = isSelf ? "我" : await resolveAuthorName(row.author_id);
+        onDelta({
+          type: "comment_insert",
+          postId: row.post_id,
+          comment: {
+            id: row.id,
+            author,
+            avatar: isSelf
+              ? "💜"
+              : FALLBACK_AVATARS[hashIndex(row.author_id, FALLBACK_AVATARS.length)],
+            text: row.text,
+            createdAt: new Date(row.created_at).getTime(),
+          },
+        });
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "DELETE", schema: "public", table: "post_comments" },
+      (payload) => {
+        const oldRow = payload.old as Partial<Tables<"post_comments">>;
+        if (oldRow?.id && oldRow.post_id) {
+          onDelta({
+            type: "comment_delete",
+            postId: oldRow.post_id,
+            commentId: oldRow.id,
+          });
+        }
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "post_likes" },
+      (payload) => {
+        const row = payload.new as Tables<"post_likes">;
+        if (row?.post_id && row.user_id) {
+          onDelta({
+            type: "like_insert",
+            postId: row.post_id,
+            userId: row.user_id,
+            isMine: row.user_id === myUserId,
+          });
+        }
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "DELETE", schema: "public", table: "post_likes" },
+      (payload) => {
+        const oldRow = payload.old as Partial<Tables<"post_likes">>;
+        if (oldRow?.post_id && oldRow.user_id) {
+          onDelta({
+            type: "like_delete",
+            postId: oldRow.post_id,
+            userId: oldRow.user_id,
+            isMine: oldRow.user_id === myUserId,
+          });
+        }
+      },
+    )
     .subscribe();
+
   return () => {
     supabase.removeChannel(channel);
   };
@@ -598,6 +724,7 @@ export function subscribeToCloudMessages(
   matchId: string,
   myUserId: string,
   onInsert: (msg: ChatMsg) => void,
+  onUpdate?: (msg: ChatMsg) => void,
 ): () => void {
   const channel = supabase
     .channel(`purcc-chat-${matchId}`)
@@ -611,12 +738,174 @@ export function subscribeToCloudMessages(
       },
       (payload) => {
         const row = payload.new as Tables<"messages">;
-        onInsert(mapMessageRow(row, myUserId));
+        if (row?.id) onInsert(mapMessageRow(row, myUserId));
+      },
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "messages",
+        filter: `match_id=eq.${matchId}`,
+      },
+      (payload) => {
+        const row = payload.new as Tables<"messages">;
+        if (row?.id && onUpdate) onUpdate(mapMessageRow(row, myUserId));
       },
     )
     .subscribe();
   return () => {
     supabase.removeChannel(channel);
+  };
+}
+
+export function subscribeToCloudMatches(
+  myUserId: string,
+  onEvent: (ev: CloudMatchEvent) => void,
+): () => void {
+  const handlePayload = (payload: {
+    eventType: string;
+    new: Record<string, unknown>;
+    old: Record<string, unknown>;
+  }) => {
+    if (payload.eventType === "DELETE") {
+      const oldRow = payload.old as Partial<Tables<"matches">>;
+      if (!oldRow?.id) return;
+      const partnerId =
+        oldRow.user_a && oldRow.user_b
+          ? oldRow.user_a === myUserId
+            ? oldRow.user_b
+            : oldRow.user_a
+          : undefined;
+      onEvent({ type: "delete", matchId: oldRow.id, partnerId });
+      return;
+    }
+
+    const row = payload.new as Tables<"matches">;
+    if (!row?.id || !row.user_a || !row.user_b) return;
+    const partnerId = row.user_a === myUserId ? row.user_b : row.user_a;
+    onEvent({
+      type: "upsert",
+      matchId: row.id,
+      partnerId,
+      match: {
+        personId: partnerId,
+        matchedAt: new Date(row.created_at).getTime(),
+        expiresAt: new Date(row.expires_at).getTime(),
+        extended: row.extended,
+        unread: 0,
+        isBlind: row.is_blind,
+        blindMessagesCount: row.blind_messages_count,
+        mode: (row.mode as DiscoverMode) || "normal",
+      },
+    });
+  };
+
+  const channel = supabase
+    .channel(`purcc-matches-${myUserId}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "matches",
+        filter: `user_a=eq.${myUserId}`,
+      },
+      handlePayload,
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "matches",
+        filter: `user_b=eq.${myUserId}`,
+      },
+      handlePayload,
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+const VALID_PRESENCE_STATUSES = new Set<PresenceActivity>([
+  "online",
+  "typing",
+  "recording",
+]);
+
+function parsePresenceEntries(
+  rawState: Record<string, unknown[]>,
+  myUserId: string,
+): Record<string, UserPresence> {
+  const result: Record<string, UserPresence> = {};
+  for (const [key, entries] of Object.entries(rawState)) {
+    if (!key || key === myUserId || !Array.isArray(entries) || entries.length === 0) {
+      continue;
+    }
+    const latest = entries[entries.length - 1];
+    if (!latest || typeof latest !== "object") continue;
+    const rec = latest as Record<string, unknown>;
+    const status: PresenceActivity =
+      typeof rec.status === "string" &&
+      VALID_PRESENCE_STATUSES.has(rec.status as PresenceActivity)
+        ? (rec.status as PresenceActivity)
+        : "online";
+    const activeMatchId =
+      typeof rec.activeMatchId === "string" ? rec.activeMatchId : null;
+    const updatedAt =
+      typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt)
+        ? rec.updatedAt
+        : Date.now();
+    result[key] = {
+      userId: key,
+      status,
+      activeMatchId,
+      updatedAt,
+    };
+  }
+  return result;
+}
+
+export function subscribeToPresenceChannel(
+  myUserId: string,
+  onSync: (onlineMap: Record<string, UserPresence>) => void,
+): {
+  track: (payload: Omit<UserPresence, "userId">) => Promise<void>;
+  untrack: () => Promise<void>;
+  unsubscribe: () => void;
+} {
+  const channel = supabase
+    .channel("purcc-presence-global", {
+      config: { presence: { key: myUserId } },
+    })
+    .on("presence", { event: "sync" }, () => {
+      const state = channel.presenceState() as Record<string, unknown[]>;
+      onSync(parsePresenceEntries(state, myUserId));
+    })
+    .subscribe();
+
+  return {
+    track: async (payload: Omit<UserPresence, "userId">) => {
+      try {
+        await channel.track(payload);
+      } catch (err) {
+        console.warn("presence track:", err);
+      }
+    },
+    untrack: async () => {
+      try {
+        await channel.untrack();
+      } catch (err) {
+        console.warn("presence untrack:", err);
+      }
+    },
+    unsubscribe: () => {
+      supabase.removeChannel(channel);
+    },
   };
 }
 

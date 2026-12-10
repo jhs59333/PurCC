@@ -3,7 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { PEOPLE, type Person } from "@/lib/mock";
-import { mergePeople, useApp, type ChatMsg, type PostQuote } from "@/lib/store";
+import {
+  canBroadcastPresence,
+  isPersonVisibleOnline,
+  mergePeople,
+  useApp,
+  type ChatMsg,
+  type PostQuote,
+} from "@/lib/store";
 import {
   deleteCloudMatch,
   ensureCloudMatch,
@@ -80,6 +87,8 @@ export default function Chat() {
     plan,
     soulProfile,
     posts,
+    onlineByUserId,
+    setLocalChatActivity,
     addMessage,
     upsertCloudMessage,
     setMatchId,
@@ -130,6 +139,7 @@ export default function Chat() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyTimerRef = useRef<number | null>(null);
+  const typingPresenceTimerRef = useRef<number | null>(null);
   const iceChannelRef = useRef<ReturnType<typeof subscribeToIcebreakerChannel> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -144,11 +154,13 @@ export default function Chat() {
     return () => {
       mountedRef.current = false;
       if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+      if (typingPresenceTimerRef.current) window.clearTimeout(typingPresenceTimerRef.current);
       if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
       audioElRef.current?.pause();
       mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      setLocalChatActivity(null, "online");
     };
-  }, []);
+  }, [setLocalChatActivity]);
 
   // Prefill draft or post quote if navigated from Community or Agent Simulation
   useEffect(() => {
@@ -167,12 +179,17 @@ export default function Chat() {
     setCapsuleDismissed(false);
     setIcebreakerDismissed(false);
     setRemotePartnerChoices({});
+    if (typingPresenceTimerRef.current) {
+      window.clearTimeout(typingPresenceTimerRef.current);
+      typingPresenceTimerRef.current = null;
+    }
+    setLocalChatActivity(cloudMatchId ?? person.id, "online");
     if (replyTimerRef.current) {
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
     }
     setTyping(false);
-  }, [person.id, markChatRead]);
+  }, [person.id, cloudMatchId, markChatRead, setLocalChatActivity]);
 
   // Realtime subscription for Supabase cloud matches
   useEffect(() => {
@@ -191,12 +208,19 @@ export default function Chat() {
       }
       if (!mId || cancelled) return;
       markCloudMessagesRead(mId, cloudUserId).catch(() => {});
-      unsub = subscribeToCloudMessages(mId, cloudUserId, (incoming) => {
-        upsertCloudMessage(person.id, incoming, true);
-        if (!incoming.mine) {
-          markCloudMessagesRead(mId!, cloudUserId).catch(() => {});
-        }
-      });
+      unsub = subscribeToCloudMessages(
+        mId,
+        cloudUserId,
+        (incoming) => {
+          upsertCloudMessage(person.id, incoming, true);
+          if (!incoming.mine) {
+            markCloudMessagesRead(mId!, cloudUserId).catch(() => {});
+          }
+        },
+        (updated) => {
+          upsertCloudMessage(person.id, updated, true);
+        },
+      );
     };
     init();
 
@@ -483,6 +507,11 @@ export default function Chat() {
     setText("");
     setActiveQuote(null);
     setShowEmoji(false);
+    if (typingPresenceTimerRef.current) {
+      window.clearTimeout(typingPresenceTimerRef.current);
+      typingPresenceTimerRef.current = null;
+    }
+    setLocalChatActivity(cloudMatchId ?? person.id, "online");
 
     if (isCloudPartner && cloudUserId) {
       let mId = matchIdByPerson[person.id];
@@ -575,6 +604,7 @@ export default function Chat() {
     setRecSec(0);
     recSecRef.current = 0;
     setRecording(true);
+    setLocalChatActivity(cloudMatchId ?? person.id, "recording");
     audioChunksRef.current = [];
     try {
       if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined") {
@@ -596,6 +626,7 @@ export default function Chat() {
     const duration = Math.max(1, recSecRef.current);
     setRecording(false);
     setRecSec(0);
+    setLocalChatActivity(cloudMatchId ?? person.id, "online");
 
     const recorder = mediaRecorderRef.current;
     const stream = mediaStreamRef.current;
@@ -698,6 +729,43 @@ export default function Chat() {
     nav("/matches");
   };
 
+  const handleTextChange = (nextVal: string) => {
+    setText(nextVal);
+    if (typingPresenceTimerRef.current) {
+      window.clearTimeout(typingPresenceTimerRef.current);
+      typingPresenceTimerRef.current = null;
+    }
+    const targetMatchKey = cloudMatchId ?? person.id;
+    if (nextVal.trim()) {
+      setLocalChatActivity(targetMatchKey, "typing");
+      typingPresenceTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setLocalChatActivity(targetMatchKey, "online");
+        }
+      }, 2500);
+    } else {
+      setLocalChatActivity(targetMatchKey, "online");
+    }
+  };
+
+  const isPartnerOnline = isPersonVisibleOnline(
+    person.id,
+    onlineByUserId,
+    privacy,
+    authMode,
+  );
+  const partnerPresence = canBroadcastPresence(privacy)
+    ? onlineByUserId[person.id]
+    : undefined;
+  const partnerInThisRoom =
+    !partnerPresence?.activeMatchId ||
+    !cloudMatchId ||
+    partnerPresence.activeMatchId === cloudMatchId;
+  const isPartnerTyping =
+    partnerInThisRoom && partnerPresence?.status === "typing";
+  const isPartnerRecording =
+    partnerInThisRoom && partnerPresence?.status === "recording";
+
   return (
     <PhoneShell>
       <div className="relative h-full flex flex-col">
@@ -717,8 +785,11 @@ export default function Chat() {
                 match?.isBlind ? `${blurClass} ${blindLocked ? "scale-110" : ""}` : ""
               }`}
             />
-            {privacy.showOnline && (
-              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-success border-2 border-background animate-pulse-dot" />
+            {isPartnerOnline && (
+              <span
+                data-testid="chat-online-dot"
+                className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-success border-2 border-background animate-pulse-dot"
+              />
             )}
           </Link>
           <div className="flex-1 min-w-0">
@@ -728,9 +799,26 @@ export default function Chat() {
                 <BadgeCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
               )}
             </p>
-            <p className={`text-[11px] ${isUrgent ? "text-rose" : "text-muted-foreground"}`}>
-              {privacy.showOnline ? t("線上", "Online") : t("配對中", "Matched")} ·{" "}
-              {t(`剩餘 ${remainHours}h 倒數`, `${remainHours}h left`)}
+            <p
+              data-testid="chat-presence-status"
+              className={`text-[11px] ${
+                isPartnerRecording || isPartnerTyping
+                  ? "text-emerald-300 font-medium"
+                  : isUrgent
+                    ? "text-rose"
+                    : "text-muted-foreground"
+              }`}
+            >
+              {privacy.incognito
+                ? t("隱身中", "Incognito")
+                : isPartnerRecording
+                  ? t("正在錄音 🎤", "Recording 🎤")
+                  : isPartnerTyping
+                    ? t("正在輸入…", "Typing…")
+                    : isPartnerOnline
+                      ? t("線上", "Online")
+                      : t("配對中", "Matched")}{" "}
+              · {t(`剩餘 ${remainHours}h 倒數`, `${remainHours}h left`)}
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1003,23 +1091,34 @@ export default function Chat() {
                 </div>
                 {m.mine && (
                   <span className="text-[10px] text-muted-foreground mt-0.5 px-1">
-                    {plan === "Premium" ? t("已讀 ✓✓", "Read ✓✓") : t("已送出 ✓", "Sent ✓")}
+                    {m.read || plan === "Premium" ? t("已讀 ✓✓", "Read ✓✓") : t("已送出 ✓", "Sent ✓")}
                   </span>
                 )}
               </div>
             );
           })}
-          {typing && (
-            <div className="flex justify-start">
-              <div className="glass border border-border rounded-2xl rounded-bl-md px-4 py-3 flex gap-1 animate-bubble-in">
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-typing"
-                    style={{ animationDelay: `${i * 0.15}s` }}
-                  />
-                ))}
-              </div>
+          {(typing || isPartnerTyping || isPartnerRecording) && (
+            <div className="flex justify-start" data-testid="chat-live-activity-bubble">
+              {isPartnerRecording ? (
+                <div className="glass border border-primary/30 rounded-2xl rounded-bl-md px-3.5 py-2 text-xs text-primary-glow animate-bubble-in">
+                  🎤 {t("正在錄音中…", "Recording voice…")}
+                </div>
+              ) : (
+                <div className="glass border border-border rounded-2xl rounded-bl-md px-4 py-3 flex items-center gap-1.5 animate-bubble-in">
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-typing"
+                      style={{ animationDelay: `${i * 0.15}s` }}
+                    />
+                  ))}
+                  {isPartnerTyping && (
+                    <span className="text-[10px] text-muted-foreground ml-1">
+                      {t("輸入中", "Typing")}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {floats.map((f) => (
@@ -1142,7 +1241,7 @@ export default function Chat() {
               ) : (
                 <input
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => handleTextChange(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && send(text)}
                   placeholder={tx("說點什麼…")}
                   className="flex-1 h-11 px-4 rounded-full bg-input border border-border text-sm outline-none focus:border-primary"
