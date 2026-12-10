@@ -70,6 +70,7 @@ export type ReplyPayload = {
   myTags?: string[];
   messages?: { mine?: boolean; text?: string }[];
   userText?: string;
+  stage?: string;
   myNickname?: string;
   myBio?: string;
   soulProfile?: Record<string, unknown>;
@@ -83,7 +84,7 @@ export function buildReplyRequestSpec(payload: ReplyPayload): {
   maxTokens: number;
 } | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const { mode, person, myTags, messages, userText, myNickname, myBio, soulProfile, lang } = payload;
+  const { mode, person, myTags, messages, userText, stage, myNickname, myBio, soulProfile, lang } = payload;
   if (!person || typeof person !== "object" || Array.isArray(person) || !mode) return null;
   if (mode !== "suggestions" && mode !== "reply" && mode !== "simulation") return null;
 
@@ -106,12 +107,36 @@ export function buildReplyRequestSpec(payload: ReplyPayload): {
     : "";
 
   if (mode === "suggestions") {
+    const validStage =
+      stage === "icebreaker" ||
+      stage === "expiring_soon" ||
+      stage === "stalled_silence" ||
+      stage === "active_flow"
+        ? stage
+        : "active_flow";
+    const stageGuideEn =
+      validStage === "icebreaker"
+        ? "Stage: 0-message icebreaker (easy low-pressure opener)."
+        : validStage === "expiring_soon"
+          ? "Stage: <4h before expiry (gentle zero-pressure topic pivot)."
+          : validStage === "stalled_silence"
+            ? "Stage: silence/dry-reply rescue (light fun either/or restart)."
+            : "Stage: active conversation flow (build on recent topic).";
+    const stageGuideZh =
+      validStage === "icebreaker"
+        ? "階段:0句破冰(輕鬆低門檻開場)"
+        : validStage === "expiring_soon"
+          ? "階段:剩餘<4h救援(零壓力轉折新話題)"
+          : validStage === "stalled_silence"
+            ? "階段:破除沉默/句點(輕鬆二選一重啟節奏)"
+            : "階段:熱絡延續(順著近期話題深入一點)";
+    const soulText = compactSoul(soulProfile);
     const system = en
-      ? `You are DELULU, a warm social wingman in PurCC. Return 3 short, natural next-reply suggestions (each under 18 words) as strict JSON only: {"suggestions":[{"style":"sincere","label":"Sincere","text":"..."},{"style":"playful","label":"Playful","text":"..."},{"style":"deep","label":"Deep topic","text":"..."}]}`
-      : `你是 PurCC 的 DELULU 聊天助手。輸出 3 句簡短自然的繁體中文回覆建議（每句 25 字內），只回傳合法 JSON：{"suggestions":[{"style":"sincere","label":"真誠","text":"..."},{"style":"playful","label":"微幽默","text":"..."},{"style":"deep","label":"深入話題","text":"..."}]}`;
+      ? `You are DELULU, a warm social wingman in PurCC. Return 3 short, natural next-reply suggestions (each under 18 words) matching the conversation stage as strict JSON only: {"suggestions":[{"style":"sincere","label":"Sincere","text":"..."},{"style":"playful","label":"Playful","text":"..."},{"style":"deep","label":"Deep topic","text":"..."}]}`
+      : `你是 PurCC 的 DELULU 聊天助手。依對話階段輸出 3 句簡短自然的繁體中文回覆建議（每句 25 字內），只回傳合法 JSON：{"suggestions":[{"style":"sincere","label":"真誠","text":"..."},{"style":"playful","label":"微幽默","text":"..."},{"style":"deep","label":"深入話題","text":"..."}]}`;
     const prompt = en
-      ? `Match: ${pName} (${pMbti}, ${pCity}) Bio: ${pBio} Interests: ${pTags} Prompt: ${pPromptQ} -> ${pPromptA}\nMy interests: ${uTags}\nRecent chat:\n${historySnippet || "(Just matched)"}`
-      : `對方:${pName}(${pMbti},${pCity}) 自介:${pBio} 興趣:${pTags} Prompt:${pPromptQ}->${pPromptA}\n我興趣:${uTags}\n近期對話:\n${historySnippet || "(剛配對)"}`;
+      ? `${stageGuideEn}\nMatch: ${pName} (${pMbti}, ${pCity}) Bio: ${pBio} Interests: ${pTags} Prompt: ${pPromptQ} -> ${pPromptA}\nMy interests: ${uTags}${soulText ? ` Soul: ${soulText}` : ""}\nRecent chat:\n${historySnippet || "(Just matched)"}`
+      : `${stageGuideZh}\n對方:${pName}(${pMbti},${pCity}) 自介:${pBio} 興趣:${pTags} Prompt:${pPromptQ}->${pPromptA}\n我興趣:${uTags}${soulText ? ` Soul:${soulText}` : ""}\n近期對話:\n${historySnippet || "(剛配對)"}`;
     return { mode, system, prompt, maxTokens: MODE_MAX_TOKENS.suggestions };
   }
 

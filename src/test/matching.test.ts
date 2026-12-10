@@ -3,6 +3,7 @@ import { PEOPLE, type Person } from "@/lib/mock";
 import {
   buildResonanceMap,
   COLD_START_PRIOR,
+  computeDynamicWarmth,
   computeQuizResonance,
   computeVibeBreakdown,
   countConversationRounds,
@@ -307,5 +308,47 @@ describe("PurCC matching & Vibe Score engine", () => {
     });
     expect(reserved[0].person.id).toBe("p0");
     expect(reserved[0].breakdown.explored).toBe(false);
+  });
+
+  it("computeDynamicWarmth heats only on mutual rounds and stays invariant under one-sided spam", () => {
+    const t0 = 1_700_000_000_000;
+    const spamOnly = computeDynamicWarmth(75, [
+      { mine: true, loved: true, createdAt: t0 + 1000 },
+      { mine: true, loved: true, createdAt: t0 + 2000 },
+      { mine: true, createdAt: t0 + 3000 },
+    ]);
+    expect(spamOnly.rounds).toBe(0);
+    expect(spamOnly.delta).toBe(0);
+    expect(spamOnly.value).toBe(75);
+    expect(spamOnly.heated).toBe(false);
+    expect(spamOnly.tier).toBe("base");
+
+    const heated = computeDynamicWarmth(
+      75,
+      [
+        { mine: false, createdAt: t0 + 1000 },
+        { mine: true, createdAt: t0 + 2000 },
+        { mine: false, loved: true, createdAt: t0 + 3000 },
+        { mine: true, createdAt: t0 + 4000 },
+        { mine: false, createdAt: t0 + 5000 },
+        { mine: true, createdAt: t0 + 6000 },
+      ],
+      { matchedAt: t0, capsuleRescued: true },
+    );
+    expect(heated.rounds).toBe(3);
+    expect(heated.delta).toBe(18);
+    expect(heated.value).toBe(93);
+    expect(heated.heated).toBe(true);
+    expect(heated.tier).toBe("glowing");
+
+    // Clamped at 99
+    const capped = computeDynamicWarmth(96, [
+      { mine: false, createdAt: t0 + 1000 },
+      { mine: true, createdAt: t0 + 2000 },
+      { mine: false, createdAt: t0 + 3000 },
+      { mine: true, createdAt: t0 + 4000 },
+    ]);
+    expect(capped.value).toBe(99);
+    expect(capped.delta).toBe(3);
   });
 });

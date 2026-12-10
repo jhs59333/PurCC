@@ -328,13 +328,174 @@ const KEYWORD_TOPICS: { pattern: RegExp; reply: TopicMatch; sug: TopicMatch }[] 
   },
 ];
 
+export const EXPIRING_THRESHOLD_MS = 4 * 3600 * 1000;
+export const STALLED_SILENCE_MS = 6 * 3600 * 1000;
+
+export type ChatCoachStage =
+  | "icebreaker"
+  | "expiring_soon"
+  | "stalled_silence"
+  | "active_flow";
+
+export type TopicCapsule = {
+  id: string;
+  tagZh: string;
+  tagEn: string;
+  text: string;
+};
+
+export function isDryReplyMessage(text: string): boolean {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return true;
+  if (/[?？]/.test(trimmed)) return false;
+  if (
+    /^(?:嗯+|恩+|喔+|哦+|好|好的|好哦|哈哈+|呵呵+|ok|okay|k|lol|hmm+|nice|cool|yeah|yep|sure|❤️|💜|👍|😂|😊|🙏|\s)+$/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  return [...trimmed].length <= 3;
+}
+
+export function detectChatCoachStage(args: {
+  messages: ChatMsg[];
+  match?: { expiresAt: number; matchedAt?: number } | null;
+  now?: number;
+}): ChatCoachStage {
+  const now = args.now ?? Date.now();
+  if (args.match && args.match.expiresAt - now < EXPIRING_THRESHOLD_MS) {
+    return "expiring_soon";
+  }
+  if (!args.messages.some((m) => m.mine)) {
+    return "icebreaker";
+  }
+  const lastMsg = args.messages[args.messages.length - 1];
+  if (
+    lastMsg &&
+    (now - lastMsg.createdAt > STALLED_SILENCE_MS ||
+      (!lastMsg.mine && isDryReplyMessage(lastMsg.text)))
+  ) {
+    return "stalled_silence";
+  }
+  return "active_flow";
+}
+
+export function getChatStageMeta(stage: ChatCoachStage): {
+  labelZh: string;
+  labelEn: string;
+  hintZh: string;
+  hintEn: string;
+} {
+  switch (stage) {
+    case "icebreaker":
+      return {
+        labelZh: "0 句破冰",
+        labelEn: "Icebreaker",
+        hintZh: "用共同細節輕鬆開場，降低對方回覆門檻",
+        hintEn: "Open lightly with a shared detail for an easy reply",
+      };
+    case "expiring_soon":
+      return {
+        labelZh: "倒數 <4h 救援",
+        labelEn: "<4h Rescue",
+        hintZh: "零壓力換個切入點，送出下方話題膠囊免費續命 +12h",
+        hintEn: "Pivot gently — send a topic capsule below for a free +12h boost",
+      };
+    case "stalled_silence":
+      return {
+        labelZh: "破除沉默",
+        labelEn: "Revive Chat",
+        hintZh: "對話稍微停頓了，改用低壓二選一重新接起節奏",
+        hintEn: "Chat slowed down — restart gently with a fun either/or hook",
+      };
+    case "active_flow":
+    default:
+      return {
+        labelZh: "熱絡對話",
+        labelEn: "In Flow",
+        hintZh: "節奏很棒！順著剛剛的話題再延伸一個小問題",
+        hintEn: "Great momentum — follow up with one curious detail",
+      };
+  }
+}
+
+export function generateTopicCapsules(args: {
+  person: Person;
+  myTags: string[];
+  soulProfile: SoulProfile;
+  lang: "zh" | "en";
+}): TopicCapsule[] {
+  const { person, myTags, soulProfile, lang } = args;
+  const rawTopics = (soulProfile?.favoriteTopics || DEFAULT_SOUL_PROFILE.favoriteTopics).trim();
+  const firstTopicRaw =
+    rawTopics
+      .split(/[、,，/]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)[0] ?? "旅行";
+  const firstSoulTopic = txStr(firstTopicRaw, lang);
+  const soulVibe = txStr(
+    (soulProfile?.idealVibe || DEFAULT_SOUL_PROFILE.idealVibe).trim(),
+    lang,
+  );
+  const soulRhythm = txStr(
+    (soulProfile?.rhythm || DEFAULT_SOUL_PROFILE.rhythm).trim(),
+    lang,
+  );
+  const common = (person.tags ?? []).filter((t) => myTags.includes(t));
+  const sharedTag = txStr(common[0] ?? person.tags?.[0] ?? "生活", lang);
+  const pCity = txStr(person.city || "台北", lang);
+  const pPromptA = txStr(person.prompt?.a || "慢步調日常", lang);
+
+  if (lang === "en") {
+    return [
+      {
+        id: "cap_soul_topic",
+        tagZh: "Soul 話題",
+        tagEn: "Soul Pivot",
+        text: `Low-pressure reset ✨ I've been recharging with ${firstSoulTopic} lately — if you had a free afternoon in ${pCity}, cozy ${sharedTag} spot or aimless walk?`,
+      },
+      {
+        id: "cap_vibe_rhythm",
+        tagZh: "相處節奏",
+        tagEn: "Vibe Check",
+        text: `My ideal pace is "${soulVibe}" (${soulRhythm}) 🌙 No rush at all — besides "${pPromptA}", what small moment made you smile this week?`,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: "cap_soul_topic",
+      tagZh: "Soul 話題",
+      tagEn: "Soul Pivot",
+      text: `零壓力小插播 ✨ 我最近靠「${firstSoulTopic}」充電～如果在${pCity}突然空出一下午，你會選窩著聊${sharedTag}還是隨興散步？`,
+    },
+    {
+      id: "cap_vibe_rhythm",
+      tagZh: "相處節奏",
+      tagEn: "Vibe Check",
+      text: `我理想的相處感是「${soulVibe}」（${soulRhythm}）🌙 不急著接話，除了「${pPromptA}」，這週還有什麼日常小事讓你很開心？`,
+    },
+  ];
+}
+
 export async function generateChatSuggestions(args: {
   person: Person;
   myTags: string[];
   messages: ChatMsg[];
   lang: "zh" | "en";
-}): Promise<{ items: AISuggestion[]; source: "edge" | "local" }> {
+  stage?: ChatCoachStage;
+  soulProfile?: SoulProfile;
+  match?: { expiresAt: number; matchedAt?: number } | null;
+  now?: number;
+}): Promise<{ items: AISuggestion[]; source: "edge" | "local"; stage: ChatCoachStage }> {
   const { person, myTags, messages, lang } = args;
+  const stage =
+    args.stage ??
+    detectChatCoachStage({ messages, match: args.match, now: args.now });
+  const soulProfile = args.soulProfile ?? DEFAULT_SOUL_PROFILE;
+
   const edge = await invokeEdgeWithTimeout<{
     suggestions?: { style?: string; label?: string; text?: string }[];
   }>(
@@ -344,6 +505,8 @@ export async function generateChatSuggestions(args: {
       person,
       myTags,
       messages: messages.slice(-6),
+      stage,
+      soulProfile,
       lang,
     },
     {
@@ -375,7 +538,7 @@ export async function generateChatSuggestions(args: {
       };
     });
     if (mapped.length === 3 && mapped.every((m) => m.text.length > 0)) {
-      return { items: mapped, source: "edge" };
+      return { items: mapped, source: "edge", stage };
     }
   }
 
@@ -384,42 +547,86 @@ export async function generateChatSuggestions(args: {
   const pName = txStr(person.name, lang);
   const pCity = txStr(person.city, lang);
   const promptAns = txStr(person.prompt.a, lang);
+  const soulTopics = txStr(
+    (soulProfile.favoriteTopics || DEFAULT_SOUL_PROFILE.favoriteTopics).split(/[、,，/]+/)[0]?.trim() || "生活",
+    lang,
+  );
+  const soulRhythm = txStr(soulProfile.rhythm || DEFAULT_SOUL_PROFILE.rhythm, lang);
   const lastIncoming = [...messages].reverse().find((m) => !m.mine)?.text ?? "";
 
   const matchedTopic = KEYWORD_TOPICS.find((k) => k.pattern.test(lastIncoming));
 
   if (lang === "en") {
-    const sincere = matchedTopic
-      ? matchedTopic.sug.en[0]
-      : `Hey ${pName}! I noticed we're both into ${sharedTag} — what got you into it?`;
-    const playful = matchedTopic
-      ? matchedTopic.sug.en[1]
-      : `Wait, "${promptAns}" is way too relatable 😂 Are you always this fun in ${pCity}?`;
-    const deep = `Curious — for your ${person.mbti} side, what kind of small moment instantly recharges you?`;
+    let sincere: string;
+    let playful: string;
+    let deep: string;
+
+    if (stage === "icebreaker") {
+      sincere = `Hey ${pName}! I noticed we're both into ${sharedTag} — what got you started on it?`;
+      playful = `Wait, "${promptAns}" is way too relatable 😂 Is that the ${pCity} ${person.mbti} lifestyle?`;
+      deep = `Quick curiosity for a ${person.mbti}: what kind of ${soulTopics} moment instantly recharges you?`;
+    } else if (stage === "stalled_silence") {
+      sincere = `Zero pressure to reply fast — randomly thought of ${sharedTag}, have you tried anything new with it lately?`;
+      playful = `Plot twist either/or for ${pCity}: sudden rainy afternoon → cozy ${soulTopics} or late-night café? ☔️`;
+      deep = `Since my pace is "${soulRhythm}", I'm curious — what's one small thing that always helps you unwind?`;
+    } else if (stage === "expiring_soon") {
+      sincere = `Before our timer runs down ✨ We both enjoy ${sharedTag} — swap one quick recommendation from ${pCity}?`;
+      playful = `Last-minute friendly ping! No pressure at all, just still curious about "${promptAns}" 😄`;
+      deep = `If we save our chat for another 12h ⏳ would you rather trade ${soulTopics} picks or playlist favorites?`;
+    } else {
+      sincere = matchedTopic
+        ? matchedTopic.sug.en[0]
+        : `I love that! Since we both like ${sharedTag}, what's your favorite way to spend a slow day?`;
+      playful = matchedTopic
+        ? matchedTopic.sug.en[1]
+        : `Honestly "${promptAns}" feels like peak ${pCity} energy 😂 What's next on your list?`;
+      deep = `Curious — for your ${person.mbti} side, what small detail in ${soulTopics} makes you lose track of time?`;
+    }
+
     return {
       source: "local",
+      stage,
       items: [
-        { id: "s_sincere", style: "sincere", labelZh: "真誠", labelEn: "Sincere", text: sincere },
-        { id: "s_playful", style: "playful", labelZh: "微幽默", labelEn: "Playful", text: playful },
-        { id: "s_deep", style: "deep", labelZh: "深入話題", labelEn: "Deep topic", text: deep },
+        { id: `s_sincere_${stage}`, style: "sincere", labelZh: "真誠", labelEn: "Sincere", text: sincere },
+        { id: `s_playful_${stage}`, style: "playful", labelZh: "微幽默", labelEn: "Playful", text: playful },
+        { id: `s_deep_${stage}`, style: "deep", labelZh: "深入話題", labelEn: "Deep topic", text: deep },
       ],
     };
   }
 
-  const sincere = matchedTopic
-    ? matchedTopic.sug.zh[0]
-    : `嗨 ${pName}！看到我們都喜歡${sharedTag}，你平常最常怎麼入坑這件事呀？`;
-  const playful = matchedTopic
-    ? matchedTopic.sug.zh[1]
-    : `看到你寫「${promptAns}」忍不住笑出來 😂 ${pCity}的同好都這麼有趣嗎？`;
-  const deep = `好奇問一下，身為 ${person.mbti} 的你，最近有哪個日常小瞬間讓你覺得特別被治癒？`;
+  let sincere: string;
+  let playful: string;
+  let deep: string;
+
+  if (stage === "icebreaker") {
+    sincere = `嗨 ${pName}！看到我們都喜歡${sharedTag}，你平常最常怎麼入坑這件事呀？`;
+    playful = `看到你寫「${promptAns}」忍不住笑出來 😂 ${pCity}的 ${person.mbti} 都這麼有梗嗎？`;
+    deep = `好奇問一下，身為 ${person.mbti} 的你，最近有哪個日常小瞬間讓你覺得特別被治癒？`;
+  } else if (stage === "stalled_silence") {
+    sincere = `不急著回沒關係～突然想到我們都對${sharedTag}有興趣，你最近有發現什麼新玩法嗎？`;
+    playful = `輕鬆二選一救援題：如果${pCity}週末突然下雨，你選窩著看「${soulTopics}」還是衝去咖啡廳？☔️`;
+    deep = `像我平常是「${soulRhythm}」派，很好奇忙碌一天後，你最喜歡怎麼讓自己重新開機？`;
+  } else if (stage === "expiring_soon") {
+    sincere = `倒數前輕鬆敲一下 ✨ 難得都喜歡${sharedTag}，先互相交換一個${pCity}口袋清單如何？`;
+    playful = `趕在倒數結束前小問一下 😄 我其實對你的「${promptAns}」後續超好奇的！`;
+    deep = `如果先偷偷幫我們多留一點時間 ⏳ 你比較想交換「${soulTopics}」故事還是深夜歌單？`;
+  } else {
+    sincere = matchedTopic
+      ? matchedTopic.sug.zh[0]
+      : `我也覺得！對了，說到${sharedTag}，你平常最享受哪一個小細節呀？`;
+    playful = matchedTopic
+      ? matchedTopic.sug.zh[1]
+      : `哈哈真的假的 😂 那你平日在${pCity}的放鬆固定行程是什麼？`;
+    deep = `好奇問一下，以你 ${person.mbti} 的視角，在「${soulTopics}」裡什麼瞬間最能打動你？`;
+  }
 
   return {
     source: "local",
+    stage,
     items: [
-      { id: "s_sincere", style: "sincere", labelZh: "真誠", labelEn: "Sincere", text: sincere },
-      { id: "s_playful", style: "playful", labelZh: "微幽默", labelEn: "Playful", text: playful },
-      { id: "s_deep", style: "deep", labelZh: "深入話題", labelEn: "Deep topic", text: deep },
+      { id: `s_sincere_${stage}`, style: "sincere", labelZh: "真誠", labelEn: "Sincere", text: sincere },
+      { id: `s_playful_${stage}`, style: "playful", labelZh: "微幽默", labelEn: "Playful", text: playful },
+      { id: `s_deep_${stage}`, style: "deep", labelZh: "深入話題", labelEn: "Deep topic", text: deep },
     ],
   };
 }

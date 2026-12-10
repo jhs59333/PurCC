@@ -303,4 +303,33 @@ describe("generate-reply Edge Function optimization & error handling", () => {
     );
     expect(timeoutRes.status).toBe(504);
   });
+
+  it("buildReplyRequestSpec injects stage coaching guidance and SoulProfile for suggestions mode", () => {
+    const zhSpec = buildReplyRequestSpec({
+      mode: "suggestions",
+      person: samplePerson,
+      myTags: ["攝影"],
+      stage: "stalled_silence",
+      soulProfile: {
+        personality: "溫柔",
+        idealVibe: "無壓力",
+        favoriteTopics: "建築攝影",
+        rhythm: "慢步調",
+        expectation: "真誠",
+      },
+      lang: "zh",
+    });
+    expect(zhSpec?.mode).toBe("suggestions");
+    expect(zhSpec?.prompt).toContain("破除沉默");
+    expect(zhSpec?.prompt).toContain("favoriteTopics:建築攝影");
+
+    const enSpec = buildReplyRequestSpec({
+      mode: "suggestions",
+      person: samplePerson,
+      myTags: ["咖啡控"],
+      stage: "expiring_soon",
+      lang: "en",
+    });
+    expect(enSpec?.prompt).toContain("<4h before expiry");
+  });
 });

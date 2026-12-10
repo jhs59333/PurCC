@@ -6,6 +6,7 @@ import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
 import { mergePeople, useApp } from "@/lib/store";
+import { computeDynamicWarmth } from "@/lib/matching";
 import { ensureCloudMatch, recordCloudSwipe } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
@@ -45,7 +46,11 @@ export default function Matches() {
       const latestAt = lastMsg?.createdAt ?? m.matchedAt;
       const remainHours = Math.max(0, Math.ceil((m.expiresAt - now) / 3600000));
       const blindLocked = !!m.isBlind && (m.blindMessagesCount ?? 0) < 5;
-      return { m, person, lastMsg, latestAt, remainHours, blindLocked };
+      const warmthInfo = computeDynamicWarmth(person?.warmth ?? 75, msgs, {
+        matchedAt: m.matchedAt,
+        capsuleRescued: m.capsuleRescued,
+      });
+      return { m, person, lastMsg, latestAt, remainHours, blindLocked, warmthInfo };
     })
     .filter((item): item is typeof item & { person: NonNullable<typeof item.person> } => !!item.person)
     .sort((a, b) => b.latestAt - a.latestAt);
@@ -211,7 +216,7 @@ export default function Matches() {
             <section className="px-5 pt-1 animate-slide-up">
               <h2 className="text-sm font-medium text-muted-foreground mb-3">{tx("最新配對")}</h2>
               <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5">
-                {visibleMatches.slice(0, 8).map(({ person, blindLocked }, i) => (
+                {visibleMatches.slice(0, 8).map(({ person, blindLocked, warmthInfo }, i) => (
                   <div key={person.id} style={{ animationDelay: `${i * 60}ms` }} className="shrink-0 w-20 text-center animate-tag-bounce">
                     <Link to={`/people/${person.id}`} className="press block">
                       <div className={`relative aspect-square rounded-2xl overflow-hidden bg-gradient-to-br ${person.color} shadow-soft hover-lift`}>
@@ -225,7 +230,12 @@ export default function Matches() {
                           <span className="absolute inset-0 grid place-items-center text-2xl bg-black/25">🎭</span>
                         )}
                         <div className="absolute -bottom-1 -right-1 z-10">
-                          <WarmthRing value={person.warmth} size={28} stroke={3} />
+                          <WarmthRing
+                            value={warmthInfo.value}
+                            heated={warmthInfo.heated}
+                            size={28}
+                            stroke={3}
+                          />
                         </div>
                       </div>
                       <p className="mt-2 text-xs truncate">
@@ -277,6 +287,11 @@ export default function Matches() {
                                   {t("已延長", "Extended")}
                                 </span>
                               )}
+                              {m.capsuleRescued && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300">
+                                  ⏳ +12h
+                                </span>
+                              )}
                             </p>
                             <span className="text-[11px] text-muted-foreground shrink-0">
                               {formatRelativeTime(latestAt, lang)}
@@ -286,10 +301,13 @@ export default function Matches() {
                             <p className="text-xs text-muted-foreground truncate">{preview}</p>
                             <span
                               className={`shrink-0 text-[10px] flex items-center gap-0.5 ${
-                                remainHours <= 3 ? "text-rose" : "text-warning"
+                                remainHours < 4 ? "text-rose font-semibold" : "text-warning"
                               }`}
                             >
-                              <Clock className="h-3 w-3" /> {remainHours}h
+                              <Clock className="h-3 w-3" />{" "}
+                              {remainHours < 4 && !m.capsuleRescued
+                                ? t(`${remainHours}h · 膠囊可救`, `${remainHours}h · Rescue`)
+                                : `${remainHours}h`}
                             </span>
                           </div>
                         </Link>

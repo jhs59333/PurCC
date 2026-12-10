@@ -40,6 +40,7 @@ export type MatchRecord = {
   matchedAt: number;
   expiresAt: number;
   extended?: boolean;
+  capsuleRescued?: boolean;
   unread: number;
   isBlind?: boolean;
   blindMessagesCount?: number;
@@ -388,6 +389,7 @@ export type State = ReturnType<typeof createInitialState> & {
   resetSwipes: () => void;
   unmatch: (personId: string) => void;
   extendMatch: (personId: string) => boolean;
+  rescueMatchWithCapsule: (personId: string) => { rescued: boolean; newExpiresAt?: number };
   addMessage: (
     personId: string,
     msg: {
@@ -782,6 +784,32 @@ export const useApp = create<State>()(
           ),
         }));
         return true;
+      },
+
+      rescueMatchWithCapsule: (personId) => {
+        const state = get();
+        const match = state.matches.find((m) => m.personId === personId);
+        if (!match || match.capsuleRescued) return { rescued: false };
+        const now = Date.now();
+        const newExpiresAt = Math.max(match.expiresAt, now) + 12 * HOUR;
+        const person = mergePeople(state.cloudPeople).find((p) => p.id === personId);
+        const notif: NotificationItem = {
+          id: genId("notif"),
+          type: "match",
+          text: `⏳ 話題膠囊已免費為你和${person?.name ?? "新朋友"}續命 +12 小時 ✨`,
+          createdAt: now,
+          read: false,
+          targetPath: `/chat/${personId}`,
+        };
+        set((s) => ({
+          matches: s.matches.map((m) =>
+            m.personId === personId
+              ? { ...m, expiresAt: newExpiresAt, capsuleRescued: true }
+              : m,
+          ),
+          notifications: [notif, ...s.notifications].slice(0, 30),
+        }));
+        return { rescued: true, newExpiresAt };
       },
 
       addMessage: (personId, msg) => {

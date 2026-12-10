@@ -250,4 +250,23 @@ describe("PurCC useApp store", () => {
     useApp.getState().setCloudSession(null);
     expect(useApp.getState().replyPaceByPerson).toEqual({});
   });
+
+  it("rescueMatchWithCapsule extends expiresAt by +12h once, marks capsuleRescued, and pushes notification", () => {
+    const before = useApp.getState().matches.find((m) => m.personId === "p0")!;
+    const beforeNotifs = useApp.getState().notifications.length;
+
+    const first = useApp.getState().rescueMatchWithCapsule("p0");
+    expect(first.rescued).toBe(true);
+    expect(first.newExpiresAt).toBe(before.expiresAt + 12 * 3600 * 1000);
+
+    const updated = useApp.getState().matches.find((m) => m.personId === "p0")!;
+    expect(updated.capsuleRescued).toBe(true);
+    expect(updated.expiresAt).toBe(first.newExpiresAt);
+    expect(useApp.getState().notifications.length).toBe(beforeNotifs + 1);
+    expect(useApp.getState().notifications[0].text).toContain("+12");
+
+    // Second rescue attempt is blocked
+    const second = useApp.getState().rescueMatchWithCapsule("p0");
+    expect(second.rescued).toBe(false);
+  });
 });

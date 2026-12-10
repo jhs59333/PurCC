@@ -15,6 +15,14 @@ export type ReplyPaceSignal = {
 
 export type ConversionMilestone = "opened_24h" | "back_and_forth_3";
 
+export type WarmthSummary = {
+  value: number;
+  delta: number;
+  rounds: number;
+  heated: boolean;
+  tier: "base" | "warming" | "glowing";
+};
+
 export type PreferenceWeights = {
   tagAffinity: Record<string, number>;
   mbtiAffinity: Record<string, number>;
@@ -362,6 +370,37 @@ export function countConversationRounds(messages: { mine: boolean }[]): number {
     }
   }
   return Math.floor(runs / 2);
+}
+
+export function computeDynamicWarmth(
+  baseWarmth: number,
+  messages: { mine: boolean; loved?: boolean; createdAt: number }[],
+  opts?: { matchedAt?: number; capsuleRescued?: boolean },
+): WarmthSummary {
+  const rounds = countConversationRounds(messages);
+  const clampedBase = Math.round(clamp(baseWarmth, 0, 99));
+
+  let rawBoost = 0;
+  if (rounds >= 1) {
+    const roundBoost = Math.min(20, rounds * 4);
+    const lovedCount = messages.filter((m) => m.loved).length;
+    const loveBoost = Math.min(4, lovedCount * 2);
+    const openedIn24h =
+      opts?.matchedAt !== undefined &&
+      messages.some(
+        (m) => m.mine && m.createdAt - opts.matchedAt! <= 24 * 3600 * 1000,
+      );
+    const capsuleBoost = opts?.capsuleRescued ? 2 : 0;
+    rawBoost = roundBoost + loveBoost + (openedIn24h ? 2 : 0) + capsuleBoost;
+  }
+
+  const value = Math.round(clamp(clampedBase + rawBoost, 0, 99));
+  const delta = Math.max(0, value - clampedBase);
+  const heated = rounds >= 2;
+  const tier: WarmthSummary["tier"] =
+    rounds >= 3 ? "glowing" : rounds >= 1 ? "warming" : "base";
+
+  return { value, delta, rounds, heated, tier };
 }
 
 export function getReplyPaceBetaPrior(tier: ReplyPaceTier): BetaStats {

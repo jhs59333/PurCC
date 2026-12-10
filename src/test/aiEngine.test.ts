@@ -4,13 +4,18 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   DEFAULT_EDGE_TIMEOUT_MS,
   DEFAULT_SOUL_PROFILE,
+  detectChatCoachStage,
   EDGE_COOLDOWN_MS,
+  EXPIRING_THRESHOLD_MS,
   generateAgentSimulation,
   generateChatSuggestions,
   generatePersonaReply,
+  generateTopicCapsules,
   getEdgeCircuitState,
+  isDryReplyMessage,
   refreshSoulProfile,
   resetEdgeCircuitBreaker,
+  STALLED_SILENCE_MS,
 } from "@/lib/aiEngine";
 import { DEFAULT_PREFERENCE_WEIGHTS } from "@/lib/matching";
 
@@ -336,5 +341,115 @@ describe("PurCC Hybrid AI Engine", () => {
     expect(rep.reply).not.toContain("undefined");
     expect(sim.opener).not.toContain("undefined");
     expect(sim.turns.every((t) => !t.text.includes("undefined"))).toBe(true);
+  });
+
+  describe("Stage-aware Chat Coach & SoulProfile Topic Capsules", () => {
+    it("detectChatCoachStage handles expiring_soon priority, icebreaker, stalled_silence (>6h & dry replies), and active_flow", () => {
+      const now = 1_700_000_000_000;
+
+      // Priority 1: <4h before expiry overrides even 0 mine msgs
+      expect(
+        detectChatCoachStage({
+          messages: [{ id: "m1", text: "嗨！", mine: false, createdAt: now - 10_000 }],
+          match: { expiresAt: now + EXPIRING_THRESHOLD_MS - 60_000 },
+          now,
+        }),
+      ).toBe("expiring_soon");
+
+      // Priority 2: 0 mine messages -> icebreaker
+      expect(
+        detectChatCoachStage({
+          messages: [{ id: "m1", text: "嗨！", mine: false, createdAt: now - 10_000 }],
+          match: { expiresAt: now + 10 * 3600 * 1000 },
+          now,
+        }),
+      ).toBe("icebreaker");
+
+      // Priority 3a: >6h silence -> stalled_silence
+      expect(
+        detectChatCoachStage({
+          messages: [
+            { id: "m1", text: "你好", mine: true, createdAt: now - STALLED_SILENCE_MS - 10_000 },
+          ],
+          match: { expiresAt: now + 10 * 3600 * 1000 },
+          now,
+        }),
+      ).toBe("stalled_silence");
+
+      // Priority 3b: incoming dry reply -> stalled_silence
+      expect(isDryReplyMessage("嗯")).toBe(true);
+      expect(isDryReplyMessage("ok")).toBe(true);
+      expect(isDryReplyMessage("❤️")).toBe(true);
+      expect(isDryReplyMessage("週末一起去喝手沖嗎？")).toBe(false);
+
+      expect(
+        detectChatCoachStage({
+          messages: [
+            { id: "m1", text: "今天咖啡好好喝", mine: true, createdAt: now - 120_000 },
+            { id: "m2", text: "嗯", mine: false, createdAt: now - 60_000 },
+          ],
+          match: { expiresAt: now + 10 * 3600 * 1000 },
+          now,
+        }),
+      ).toBe("stalled_silence");
+
+      // Priority 4: normal engaged conversation -> active_flow
+      expect(
+        detectChatCoachStage({
+          messages: [
+            { id: "m1", text: "你好", mine: true, createdAt: now - 120_000 },
+            { id: "m2", text: "哈囉～最近都在看攝影展嗎？", mine: false, createdAt: now - 60_000 },
+          ],
+          match: { expiresAt: now + 10 * 3600 * 1000 },
+          now,
+        }),
+      ).toBe("active_flow");
+    });
+
+    it("generateChatSuggestions adapts copy by stage in zh/en and generateTopicCapsules uses SoulProfile safely", async () => {
+      const now = 1_700_000_000_000;
+      const stalledZh = await generateChatSuggestions({
+        person,
+        myTags: ["咖啡控"],
+        messages: [
+          { id: "m1", text: "今天天氣不錯", mine: true, createdAt: now - 20_000 },
+          { id: "m2", text: "嗯", mine: false, createdAt: now - 10_000 },
+        ],
+        soulProfile: {
+          ...DEFAULT_SOUL_PROFILE,
+          favoriteTopics: "底片攝影",
+          rhythm: "夜貓散步派",
+        },
+        lang: "zh",
+        now,
+      });
+      expect(stalledZh.stage).toBe("stalled_silence");
+      expect(stalledZh.items).toHaveLength(3);
+      expect(stalledZh.items.some((s) => s.text.includes("底片攝影") || s.text.includes("夜貓散步派"))).toBe(true);
+
+      const expiringEn = await generateChatSuggestions({
+        person,
+        myTags: ["咖啡控"],
+        messages: [{ id: "m1", text: "hi", mine: true, createdAt: now - 10_000 }],
+        match: { expiresAt: now + 3600 * 1000 },
+        soulProfile: DEFAULT_SOUL_PROFILE,
+        lang: "en",
+        now,
+      });
+      expect(expiringEn.stage).toBe("expiring_soon");
+      expect(expiringEn.items).toHaveLength(3);
+      expect(expiringEn.items.every((i) => i.text.length > 0 && !i.text.includes("undefined"))).toBe(true);
+
+      const caps = generateTopicCapsules({
+        person: { ...person, tags: [] },
+        myTags: [],
+        soulProfile: { ...DEFAULT_SOUL_PROFILE, favoriteTopics: "手沖咖啡", idealVibe: "自在漫步" },
+        lang: "zh",
+      });
+      expect(caps).toHaveLength(2);
+      expect(caps[0].text).toContain("手沖咖啡");
+      expect(caps[1].text).toContain("自在漫步");
+      expect(caps.every((c) => !c.text.includes("undefined"))).toBe(true);
+    });
   });
 });

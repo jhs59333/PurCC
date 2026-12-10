@@ -16,10 +16,16 @@ import {
   uploadMediaToStorage,
 } from "@/lib/backend";
 import {
+  detectChatCoachStage,
+  EXPIRING_THRESHOLD_MS,
   generateChatSuggestions,
   generatePersonaReply,
+  generateTopicCapsules,
+  getChatStageMeta,
   type AISuggestion,
+  type ChatCoachStage,
 } from "@/lib/aiEngine";
+import { computeDynamicWarmth } from "@/lib/matching";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
 import {
@@ -63,12 +69,14 @@ export default function Chat() {
     tags: myTags,
     privacy,
     plan,
+    soulProfile,
     addMessage,
     upsertCloudMessage,
     setMatchId,
     toggleLoveMessage,
     markChatRead,
     extendMatch,
+    rescueMatchWithCapsule,
     unmatch,
     toggleBlock,
   } = useApp();
@@ -80,7 +88,10 @@ export default function Chat() {
   const isCloudPartner = authMode === "supabase" && !!cloudUserId && !person.id.startsWith("p");
   const cloudMatchId = matchIdByPerson[person.id];
 
-  const msgs = messagesByPerson[person.id] ?? [];
+  const msgs = useMemo(
+    () => messagesByPerson[person.id] ?? [],
+    [messagesByPerson, person.id],
+  );
   const match = matches.find((m) => m.personId === person.id);
 
   const [text, setText] = useState("");
@@ -99,6 +110,8 @@ export default function Chat() {
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [revealModal, setRevealModal] = useState(false);
   const [floats, setFloats] = useState<{ id: number; x: number; y: number }[]>([]);
+  const [now, setNow] = useState(() => Date.now());
+  const [capsuleDismissed, setCapsuleDismissed] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyTimerRef = useRef<number | null>(null);
@@ -129,7 +142,13 @@ export default function Chat() {
   }, [location.state, person.id]);
 
   useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     markChatRead(person.id);
+    setCapsuleDismissed(false);
     if (replyTimerRef.current) {
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
@@ -178,20 +197,64 @@ export default function Chat() {
     upsertCloudMessage,
   ]);
 
+  const { remainHours, progressPct, isUrgent } = useMemo(() => {
+    if (!match) return { remainHours: 24, progressPct: 100, isUrgent: false };
+    const totalHours = 24 + (match.extended ? 24 : 0) + (match.capsuleRescued ? 12 : 0);
+    const totalMs = totalHours * 3600 * 1000;
+    const leftMs = Math.max(0, match.expiresAt - now);
+    const hrs = Math.max(0, Math.ceil(leftMs / 3600000));
+    const pct = Math.max(4, Math.min(100, Math.round((leftMs / totalMs) * 100)));
+    return {
+      remainHours: hrs,
+      progressPct: pct,
+      isUrgent: leftMs < EXPIRING_THRESHOLD_MS,
+    };
+  }, [match, now]);
+
+  const coachStage: ChatCoachStage = useMemo(
+    () => detectChatCoachStage({ messages: msgs, match, now }),
+    [msgs, match, now],
+  );
+  const stageMeta = useMemo(() => getChatStageMeta(coachStage), [coachStage]);
+
+  const warmthInfo = useMemo(
+    () =>
+      computeDynamicWarmth(person.warmth, msgs, {
+        matchedAt: match?.matchedAt,
+        capsuleRescued: match?.capsuleRescued,
+      }),
+    [person.warmth, msgs, match?.matchedAt, match?.capsuleRescued],
+  );
+
+  const showTopicCapsule =
+    !!match && !match.capsuleRescued && isUrgent && !capsuleDismissed;
+  const topicCapsules = useMemo(
+    () =>
+      showTopicCapsule
+        ? generateTopicCapsules({ person, myTags, soulProfile, lang })
+        : [],
+    [showTopicCapsule, person, myTags, soulProfile, lang],
+  );
+
   const loadSuggestions = useCallback(async () => {
     setAiLoading(true);
-    const currentMsgs = useApp.getState().messagesByPerson[person.id] ?? [];
+    const state = useApp.getState();
+    const currentMsgs = state.messagesByPerson[person.id] ?? [];
+    const currentMatch = state.matches.find((m) => m.personId === person.id) ?? null;
     const res = await generateChatSuggestions({
       person,
       myTags,
       messages: currentMsgs,
       lang,
+      stage: coachStage,
+      soulProfile,
+      match: currentMatch,
     });
     if (!mountedRef.current) return;
     setAiItems(res.items);
     setAiSource(res.source);
     setAiLoading(false);
-  }, [person, myTags, lang]);
+  }, [person, myTags, lang, coachStage, soulProfile]);
 
   useEffect(() => {
     loadSuggestions();
@@ -211,27 +274,33 @@ export default function Chat() {
     return () => clearInterval(timer);
   }, [recording]);
 
-  const { remainHours, progressPct, isUrgent } = useMemo(() => {
-    if (!match) return { remainHours: 24, progressPct: 100, isUrgent: false };
-    const totalMs = (match.extended ? 48 : 24) * 3600 * 1000;
-    const leftMs = Math.max(0, match.expiresAt - Date.now());
-    const hrs = Math.max(0, Math.ceil(leftMs / 3600000));
-    const pct = Math.max(4, Math.min(100, Math.round((leftMs / totalMs) * 100)));
-    return { remainHours: hrs, progressPct: pct, isUrgent: hrs < 3 };
-  }, [match]);
-
   const blindCount = match?.blindMessagesCount ?? 0;
   const blindLocked = !!match?.isBlind && blindCount < 5;
   const blurClass = BLUR_STEPS[Math.min(5, blindCount)];
 
   const send = async (
     content: string,
-    extra?: { audioDataUrl?: string; audioSec?: number },
+    extra?: { audioDataUrl?: string; audioSec?: number; fromCapsule?: boolean },
   ) => {
     const trimmed = content.trim();
     if (!trimmed) return;
     const prevBlindCount = match?.isBlind ? (match.blindMessagesCount ?? 0) : 0;
     const quoteToSend = activeQuote ?? undefined;
+
+    if (extra?.fromCapsule && match && !match.capsuleRescued) {
+      const res = rescueMatchWithCapsule(person.id);
+      if (res.rescued) {
+        if (isCloudPartner && cloudMatchId && res.newExpiresAt) {
+          extendCloudMatch(cloudMatchId, res.newExpiresAt).catch(() => {});
+        }
+        toast.success(
+          t(
+            "✨ 話題膠囊已送出！免費為你們續命 +12 小時",
+            "✨ Topic capsule sent! Free +12h added",
+          ),
+        );
+      }
+    }
 
     setText("");
     setActiveQuote(null);
@@ -486,7 +555,20 @@ export default function Chat() {
               {t(`剩餘 ${remainHours}h 倒數`, `${remainHours}h left`)}
             </p>
           </div>
-          <WarmthRing value={person.warmth} size={36} stroke={3} />
+          <div className="flex items-center gap-1.5">
+            {warmthInfo.heated && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-300/30 font-medium whitespace-nowrap">
+                🔥 {t("升溫中", "Warming")}
+              </span>
+            )}
+            <WarmthRing
+              value={warmthInfo.value}
+              heated={warmthInfo.heated}
+              delta={warmthInfo.delta}
+              size={36}
+              stroke={3}
+            />
+          </div>
           <div className="relative">
             <button
               onClick={() => setShowMenu((v) => !v)}
@@ -584,11 +666,25 @@ export default function Chat() {
         {showAi && (
           <div className="px-3 pt-2 animate-slide-down">
             <div className="rounded-2xl glass border border-primary/30 p-3">
-              <div className="flex items-center justify-between mb-2">
-                <p className="text-[11px] flex items-center gap-1.5 text-primary-glow">
+              <div className="flex items-center justify-between mb-1">
+                <p className="text-[11px] flex items-center gap-1.5 text-primary-glow flex-wrap">
                   <Sparkles className="h-3 w-3" /> {tx("DELULU AI 建議")}
                   <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary-glow border border-primary/30">
                     {aiSource === "edge" ? "Live AI" : t("情境引擎", "Context AI")}
+                  </span>
+                  <span
+                    data-testid="coach-stage-badge"
+                    className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium border ${
+                      coachStage === "expiring_soon"
+                        ? "bg-rose/20 text-rose border-rose/30"
+                        : coachStage === "stalled_silence"
+                          ? "bg-amber-400/20 text-amber-300 border-amber-300/30"
+                          : coachStage === "icebreaker"
+                            ? "bg-sky-400/20 text-sky-300 border-sky-300/30"
+                            : "bg-emerald-400/20 text-emerald-300 border-emerald-300/30"
+                    }`}
+                  >
+                    {lang === "en" ? stageMeta.labelEn : stageMeta.labelZh}
                   </span>
                 </p>
                 <div className="flex items-center gap-1">
@@ -609,6 +705,9 @@ export default function Chat() {
                   </button>
                 </div>
               </div>
+              <p className="text-[10px] text-muted-foreground mb-2">
+                {lang === "en" ? stageMeta.hintEn : stageMeta.hintZh}
+              </p>
               <div className="flex flex-col gap-1.5">
                 {aiItems.map((s) => (
                   <button
@@ -737,6 +836,47 @@ export default function Chat() {
             <button onClick={() => setActiveQuote(null)} className="press p-1 rounded-full">
               <X className="h-3.5 w-3.5 text-muted-foreground" />
             </button>
+          </div>
+        )}
+
+        {/* 倒數 <4h 話題膠囊免費 +12h 續命 */}
+        {showTopicCapsule && topicCapsules.length > 0 && (
+          <div
+            data-testid="topic-capsule-bar"
+            className="px-3 py-2 border-t border-amber-400/30 bg-gradient-to-r from-amber-500/15 via-primary/15 to-rose-500/15 backdrop-blur-sm space-y-1.5 animate-slide-up"
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-amber-200 flex items-center gap-1">
+                ⏳{" "}
+                {t(
+                  "話題膠囊 · 送出免費續命 +12h",
+                  "Topic Capsule · Free +12h on send",
+                )}
+              </span>
+              <button
+                type="button"
+                aria-label={t("關閉話題膠囊", "Dismiss topic capsule")}
+                onClick={() => setCapsuleDismissed(true)}
+                className="press p-1 rounded-full hover:bg-white/10"
+              >
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {topicCapsules.map((cap) => (
+                <button
+                  key={cap.id}
+                  type="button"
+                  onClick={() => send(cap.text, { fromCapsule: true })}
+                  className="ripple press text-left text-xs px-3 py-1.5 rounded-xl bg-background/60 border border-amber-300/30 hover:border-amber-300/70 flex items-start gap-2"
+                >
+                  <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-md bg-amber-400/20 text-amber-200 font-medium">
+                    {lang === "en" ? cap.tagEn : cap.tagZh}
+                  </span>
+                  <span className="leading-snug flex-1">{cap.text}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
