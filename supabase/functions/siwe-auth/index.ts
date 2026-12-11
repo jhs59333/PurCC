@@ -173,10 +173,7 @@ function defaultGenerateNonce(): string {
 }
 
 async function defaultVerifySignature(message: string, signature: string): Promise<string> {
-  const modName = "npm:ethers@6";
-  const ethersMod = (await import(
-    /* @vite-ignore */ modName
-  )) as {
+  const ethersMod = (await import("ethers")) as unknown as {
     verifyMessage: (msg: string, sig: string) => string;
     getAddress: (addr: string) => string;
   };
@@ -190,10 +187,7 @@ async function createSupabaseAdminStore(): Promise<SiweAdminStore> {
     throw new Error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
   }
 
-  const modName = "npm:@supabase/supabase-js@2";
-  const { createClient } = (await import(
-    /* @vite-ignore */ modName
-  )) as {
+  const { createClient } = (await import("@supabase/supabase-js")) as unknown as {
     createClient: (u: string, k: string, opts?: Record<string, unknown>) => {
       auth: {
         getUser: (jwt: string) => Promise<{

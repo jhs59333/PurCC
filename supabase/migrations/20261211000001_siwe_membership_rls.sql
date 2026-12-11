@@ -56,13 +56,12 @@ CREATE POLICY "Users read own membership verifications"
 CREATE OR REPLACE FUNCTION public.guard_profile_privileged_columns()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = ''
 AS $$
 BEGIN
-  IF COALESCE(auth.role(), '') = 'service_role'
-     OR current_user IN ('postgres', 'supabase_admin', 'supabase_auth_admin')
-     OR session_user IN ('postgres', 'supabase_admin', 'supabase_auth_admin') THEN
+  IF current_user IN ('service_role', 'postgres', 'supabase_admin', 'supabase_auth_admin')
+     OR COALESCE(NULLIF(current_setting('request.jwt.claim.role', true), ''), '') = 'service_role' THEN
     RETURN NEW;
   END IF;
 
@@ -72,7 +71,7 @@ BEGIN
        OR NEW.verified IS TRUE
        OR NEW.verified_at IS NOT NULL
        OR NEW.wallet_address IS NOT NULL
-       OR (NEW.trust IS NOT NULL AND NEW.trust > 90) THEN
+       OR NEW.trust IS DISTINCT FROM 85 THEN
       RAISE EXCEPTION 'Privileged profile columns cannot be set directly by client'
         USING ERRCODE = '42501';
     END IF;
