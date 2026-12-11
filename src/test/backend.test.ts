@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  createCloudPostInvite,
   fetchCloudReplyPaceSignals,
   isCloudConfigured,
   mapMessageRow,
   profileRowToPerson,
+  respondCloudPostInvite,
   sanitizeProfilePatch,
   subscribeToCloudFeed,
   subscribeToCloudMatches,
   subscribeToCloudMessages,
+  subscribeToCloudPostInvites,
   subscribeToIcebreakerChannel,
   subscribeToPresenceChannel,
   upsertCloudProfile,
@@ -438,5 +441,61 @@ describe("PurCC Supabase backend & dual-mode store", () => {
 
     useApp.getState().hydrateFromCloud({ walletAddress: null });
     expect(useApp.getState().wallet).toBeNull();
+  });
+
+  it("handles cloud post_invites creation, atomic RPC response, and dual-filter Realtime subscription", async () => {
+    const singleSpy = vi.fn().mockResolvedValue({ data: { id: "inv-cloud-1" }, error: null });
+    const selectSpy = vi.fn().mockReturnValue({ single: singleSpy });
+    const insertSpy = vi.fn().mockReturnValue({ select: selectSpy });
+    vi.spyOn(supabase, "from").mockReturnValue({ insert: insertSpy } as never);
+
+    const createdId = await createCloudPostInvite({
+      postId: "post-1",
+      postAuthorId: "author-1",
+      requesterId: "me-1",
+      note: "週末一起！",
+    });
+    expect(createdId).toBe("inv-cloud-1");
+    expect(insertSpy).toHaveBeenCalledWith({
+      post_id: "post-1",
+      post_author_id: "author-1",
+      requester_id: "me-1",
+      note: "週末一起！",
+    });
+
+    const rpcSpy = vi.fn().mockResolvedValue({
+      data: [{ invite_id: "inv-cloud-1", status: "accepted", match_id: "match-cloud-99" }],
+      error: null,
+    });
+    vi.spyOn(supabase, "rpc").mockImplementation(rpcSpy as never);
+
+    const rpcRes = await respondCloudPostInvite("inv-cloud-1", "accepted");
+    expect(rpcSpy).toHaveBeenCalledWith("respond_to_post_invite", {
+      p_invite_id: "inv-cloud-1",
+      p_decision: "accepted",
+    });
+    expect(rpcRes).toEqual({ status: "accepted", matchId: "match-cloud-99" });
+
+    const handlers: { filter: Record<string, unknown>; cb: (p: unknown) => void }[] = [];
+    const mockChannel = {
+      on: vi.fn((_kind: string, filter: Record<string, unknown>, cb: (p: unknown) => void) => {
+        handlers.push({ filter, cb });
+        return mockChannel;
+      }),
+      subscribe: vi.fn(() => mockChannel),
+    };
+    vi.spyOn(supabase, "channel").mockReturnValue(mockChannel as never);
+    const removeSpy = vi.spyOn(supabase, "removeChannel").mockResolvedValue("ok" as never);
+
+    const events: unknown[] = [];
+    const unsub = subscribeToCloudPostInvites("me-1", (ev) => events.push(ev));
+    expect(handlers.some((h) => h.filter.filter === "post_author_id=eq.me-1")).toBe(true);
+    expect(handlers.some((h) => h.filter.filter === "requester_id=eq.me-1")).toBe(true);
+
+    handlers[0]?.cb({ eventType: "DELETE", old: { id: "inv-del-1" } });
+    expect(events).toEqual([{ type: "delete", inviteId: "inv-del-1" }]);
+
+    unsub();
+    expect(removeSpy).toHaveBeenCalledWith(mockChannel);
   });
 });

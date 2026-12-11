@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   fetchCloudDiscoverData,
   fetchCloudMatchesAndMessages,
+  fetchCloudPostInvites,
   fetchCloudPosts,
   fetchCloudProfile,
   fetchCloudReplyPaceSignals,
@@ -10,6 +11,7 @@ import {
   profileRowToPerson,
   subscribeToCloudFeed,
   subscribeToCloudMatches,
+  subscribeToCloudPostInvites,
   subscribeToPresenceChannel,
 } from "@/lib/backend";
 import {
@@ -24,11 +26,12 @@ async function syncAllForUser(userId: string, email: string) {
   const store = useApp.getState();
   store.setCloudSession({ id: userId, email });
 
-  const [profile, discover, matchesBundle, posts] = await Promise.all([
+  const [profile, discover, matchesBundle, posts, postInvites] = await Promise.all([
     fetchCloudProfile(userId),
     fetchCloudDiscoverData(userId),
     fetchCloudMatchesAndMessages(userId),
     fetchCloudPosts(userId),
+    fetchCloudPostInvites(userId),
   ]);
 
   const mergedPeopleMap = new Map(discover.people.map((p) => [p.id, p]));
@@ -85,6 +88,7 @@ async function syncAllForUser(userId: string, email: string) {
     messagesByPerson: matchesBundle.messagesByPerson,
     replyPaceByPerson,
     posts,
+    postInvites,
   });
 
   if (useApp.getState().stage === "wallet") {
@@ -158,6 +162,26 @@ export function CloudSyncProvider() {
       }
     });
 
+    const unsubPostInvites = subscribeToCloudPostInvites(cloudUserId, (ev) => {
+      useApp.getState().applyCloudPostInviteEvent(ev);
+      if (ev.type === "upsert") {
+        const partnerId =
+          ev.invite.requesterId === cloudUserId
+            ? ev.invite.postAuthorId
+            : ev.invite.requesterId;
+        if (
+          partnerId &&
+          !useApp.getState().cloudPeople.some((p) => p.id === partnerId)
+        ) {
+          fetchCloudProfile(partnerId)
+            .then((row) => {
+              if (row) useApp.getState().mergeCloudProfile(profileRowToPerson(row));
+            })
+            .catch(() => {});
+        }
+      }
+    });
+
     const presence = subscribeToPresenceChannel(cloudUserId, (onlineMap) => {
       useApp.getState().setOnlineByUserId(onlineMap);
     });
@@ -167,6 +191,7 @@ export function CloudSyncProvider() {
       presenceRef.current = null;
       unsubFeed();
       unsubMatches();
+      unsubPostInvites();
       presence.unsubscribe();
     };
   }, [authMode, cloudUserId]);

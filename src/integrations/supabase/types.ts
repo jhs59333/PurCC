@@ -268,6 +268,71 @@ export type Database = {
           },
         ]
       }
+      post_invites: {
+        Row: {
+          created_at: string
+          id: string
+          match_id: string | null
+          note: string
+          post_author_id: string
+          post_id: string
+          requester_id: string
+          responded_at: string | null
+          status: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          match_id?: string | null
+          note?: string
+          post_author_id: string
+          post_id: string
+          requester_id: string
+          responded_at?: string | null
+          status?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          match_id?: string | null
+          note?: string
+          post_author_id?: string
+          post_id?: string
+          requester_id?: string
+          responded_at?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "post_invites_post_id_fkey"
+            columns: ["post_id"]
+            isOneToOne: false
+            referencedRelation: "posts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "post_invites_post_author_id_fkey"
+            columns: ["post_author_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "post_invites_requester_id_fkey"
+            columns: ["requester_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "post_invites_match_id_fkey"
+            columns: ["match_id"]
+            isOneToOne: false
+            referencedRelation: "matches"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           age: number
@@ -395,6 +460,16 @@ export type Database = {
           user_id: string
           pace_tier: string
           pace_quantile: number
+        }[]
+      }
+      respond_to_post_invite: {
+        Args: { p_invite_id: string; p_decision: string }
+        Returns: {
+          invite_id: string
+          status: string
+          match_id: string | null
+          post_id: string
+          requester_id: string
         }[]
       }
     }

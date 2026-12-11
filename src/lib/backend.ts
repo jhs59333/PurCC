@@ -11,10 +11,13 @@ import type {
   ChatMsg,
   CloudFeedDelta,
   CloudMatchEvent,
+  CloudPostInviteEvent,
   DiscoverMode,
   FeedPost,
   MatchRecord,
   PlanTier,
+  PostInvite,
+  PostInviteStatus,
   PostQuote,
   PresenceActivity,
   SwipeKind,
@@ -417,6 +420,210 @@ export function subscribeToCloudFeed(
             isMine: oldRow.user_id === myUserId,
           });
         }
+      },
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+// ---------- Post Invites ("想同頻 +1") ----------
+
+function normalizeInviteStatus(raw: unknown): PostInviteStatus {
+  if (raw === "accepted" || raw === "declined") return raw;
+  return "pending";
+}
+
+function mapPostInviteRow(
+  row: Tables<"post_invites">,
+  myUserId: string,
+  nameByUserId: Map<string, string>,
+  postById: Map<string, { text: string; activity_tag: string | null }>,
+): PostInvite {
+  const isMyRequest = row.requester_id === myUserId;
+  const requesterName = isMyRequest
+    ? "我"
+    : nameByUserId.get(row.requester_id) ?? "PurCCer";
+  const requesterAvatar = isMyRequest
+    ? "💜"
+    : FALLBACK_AVATARS[hashIndex(row.requester_id, FALLBACK_AVATARS.length)];
+  const postMeta = postById.get(row.post_id);
+  return {
+    id: row.id,
+    postId: row.post_id,
+    postAuthorId: row.post_author_id,
+    requesterId: row.requester_id,
+    requesterName,
+    requesterAvatar,
+    postText: postMeta?.text ?? "",
+    activityTag: postMeta?.activity_tag ?? undefined,
+    note: row.note || undefined,
+    status: normalizeInviteStatus(row.status),
+    matchId: row.match_id ?? undefined,
+    createdAt: new Date(row.created_at).getTime(),
+    respondedAt: row.responded_at ? new Date(row.responded_at).getTime() : undefined,
+  };
+}
+
+export async function fetchCloudPostInvites(myUserId: string): Promise<PostInvite[]> {
+  const { data: rows, error } = await supabase
+    .from("post_invites")
+    .select("*")
+    .or(`requester_id.eq.${myUserId},post_author_id.eq.${myUserId}`)
+    .order("created_at", { ascending: false })
+    .limit(60);
+
+  if (error || !rows?.length) {
+    if (error) console.warn("fetchCloudPostInvites:", error.message);
+    return [];
+  }
+
+  const requesterIds = Array.from(
+    new Set(rows.map((r) => r.requester_id).filter((id) => id && id !== myUserId)),
+  );
+  const postIds = Array.from(new Set(rows.map((r) => r.post_id).filter(Boolean)));
+
+  const [{ data: profileRows }, { data: postRows }] = await Promise.all([
+    requesterIds.length
+      ? supabase.from("profiles").select("id, nickname").in("id", requesterIds)
+      : Promise.resolve({ data: [] as { id: string; nickname: string }[] }),
+    postIds.length
+      ? supabase.from("posts").select("id, text, activity_tag").in("id", postIds)
+      : Promise.resolve({
+          data: [] as { id: string; text: string; activity_tag: string | null }[],
+        }),
+  ]);
+
+  const nameMap = new Map<string, string>();
+  for (const pr of profileRows ?? []) nameMap.set(pr.id, pr.nickname || "PurCCer");
+
+  const postMap = new Map<string, { text: string; activity_tag: string | null }>();
+  for (const po of postRows ?? []) postMap.set(po.id, { text: po.text, activity_tag: po.activity_tag });
+
+  return rows.map((row) => mapPostInviteRow(row, myUserId, nameMap, postMap));
+}
+
+export async function createCloudPostInvite(params: {
+  postId: string;
+  postAuthorId: string;
+  requesterId: string;
+  note?: string;
+}): Promise<string> {
+  const { data, error } = await supabase
+    .from("post_invites")
+    .insert({
+      post_id: params.postId,
+      post_author_id: params.postAuthorId,
+      requester_id: params.requesterId,
+      note: (params.note ?? "").trim().slice(0, 140),
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  return data.id;
+}
+
+export async function cancelCloudPostInvite(inviteId: string): Promise<void> {
+  const { error } = await supabase.from("post_invites").delete().eq("id", inviteId);
+  if (error) throw error;
+}
+
+export async function respondCloudPostInvite(
+  inviteId: string,
+  decision: "accepted" | "declined",
+): Promise<{ status: PostInviteStatus; matchId: string | null }> {
+  const { data, error } = await supabase.rpc("respond_to_post_invite", {
+    p_invite_id: inviteId,
+    p_decision: decision,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return {
+    status: normalizeInviteStatus(row?.status ?? decision),
+    matchId: typeof row?.match_id === "string" ? row.match_id : null,
+  };
+}
+
+export function subscribeToCloudPostInvites(
+  myUserId: string,
+  onEvent: (ev: CloudPostInviteEvent) => void,
+): () => void {
+  const nameCache = new Map<string, string>();
+  const postCache = new Map<string, { text: string; activity_tag: string | null }>();
+
+  const enrichAndEmit = async (row: Tables<"post_invites">) => {
+    if (!row?.id || !row.post_id || !row.requester_id || !row.post_author_id) return;
+    if (row.requester_id !== myUserId && !nameCache.has(row.requester_id)) {
+      try {
+        const profile = await fetchCloudProfile(row.requester_id);
+        nameCache.set(row.requester_id, profile?.nickname || "PurCCer");
+      } catch {
+        // fallback to PurCCer
+      }
+    }
+    if (!postCache.has(row.post_id)) {
+      try {
+        const { data: postRow } = await supabase
+          .from("posts")
+          .select("id, text, activity_tag")
+          .eq("id", row.post_id)
+          .maybeSingle();
+        if (postRow) {
+          postCache.set(row.post_id, {
+            text: postRow.text,
+            activity_tag: postRow.activity_tag,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+    onEvent({
+      type: "upsert",
+      invite: mapPostInviteRow(row, myUserId, nameCache, postCache),
+    });
+  };
+
+  const handleDelete = (oldRow: Partial<Tables<"post_invites">>) => {
+    if (oldRow?.id) {
+      onEvent({ type: "delete", inviteId: oldRow.id });
+    }
+  };
+
+  const channel = supabase
+    .channel(`purcc-post-invites-${myUserId}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "post_invites",
+        filter: `post_author_id=eq.${myUserId}`,
+      },
+      (payload) => {
+        if (payload.eventType === "DELETE") {
+          handleDelete(payload.old as Partial<Tables<"post_invites">>);
+          return;
+        }
+        void enrichAndEmit(payload.new as Tables<"post_invites">);
+      },
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "post_invites",
+        filter: `requester_id=eq.${myUserId}`,
+      },
+      (payload) => {
+        if (payload.eventType === "DELETE") {
+          handleDelete(payload.old as Partial<Tables<"post_invites">>);
+          return;
+        }
+        void enrichAndEmit(payload.new as Tables<"post_invites">);
       },
     )
     .subscribe();

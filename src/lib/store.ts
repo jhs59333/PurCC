@@ -170,18 +170,32 @@ function createInitialPosts(now = Date.now()): FeedPost[] {
     ],
   };
 
-  return POSTS.map((p) => ({
-    id: p.id,
-    authorId: authorMap[p.id],
-    author: p.author,
-    avatar: p.avatar,
-    createdAt: now - (timeOffsets[p.id] ?? 2 * HOUR),
-    text: p.text,
-    likes: p.likes,
-    liked: p.liked,
-    activityTag: tagMap[p.id],
-    commentsList: seededComments[p.id] ?? [],
-  }));
+  return [
+    ...POSTS.map((p) => ({
+      id: p.id,
+      authorId: authorMap[p.id],
+      author: p.author,
+      avatar: p.avatar,
+      createdAt: now - (timeOffsets[p.id] ?? 2 * HOUR),
+      text: p.text,
+      likes: p.likes,
+      liked: p.liked,
+      activityTag: tagMap[p.id],
+      commentsList: seededComments[p.id] ?? [],
+    })),
+    {
+      id: "po_me_1",
+      authorId: undefined,
+      author: "我",
+      avatar: "💜",
+      createdAt: now - 35 * 60000,
+      text: "這週六下午想去大稻埕喝手沖順便拍底片，有人想一起嗎？☕️📷",
+      likes: 7,
+      liked: false,
+      activityTag: "喝咖啡",
+      commentsList: [],
+    },
+  ];
 }
 
 function createInitialDemoData(now = Date.now()) {
@@ -285,6 +299,21 @@ function createInitialDemoData(now = Date.now()) {
     admirerIds: ["p4", "p5", "p6", "p7", "p8", "p9"],
     dailySwipes: { date: todayDateKey(), count: 0 },
     posts: createInitialPosts(now),
+    postInvites: [
+      {
+        id: "inv_demo_1",
+        postId: "po_me_1",
+        postAuthorId: "me",
+        requesterId: "p5",
+        requesterName: PEOPLE[5]?.name ?? "Luca",
+        requesterAvatar: PEOPLE[5]?.avatar ?? "🍓",
+        postText: "這週六下午想去大稻埕喝手沖順便拍底片，有人想一起嗎？☕️📷",
+        activityTag: "喝咖啡",
+        note: "+1！我也超愛大稻埕手沖咖啡廳，週末有空 ✨",
+        status: "pending",
+        createdAt: now - 18 * 60000,
+      },
+    ] as PostInvite[],
   };
 }
 
@@ -316,6 +345,28 @@ export type CloudFeedDelta =
 export type CloudMatchEvent =
   | { type: "upsert"; matchId: string; partnerId: string; match: MatchRecord }
   | { type: "delete"; matchId: string; partnerId?: string };
+
+export type PostInviteStatus = "pending" | "accepted" | "declined";
+
+export type PostInvite = {
+  id: string;
+  postId: string;
+  postAuthorId: string;
+  requesterId: string;
+  requesterName: string;
+  requesterAvatar: string;
+  postText: string;
+  activityTag?: string;
+  note?: string;
+  status: PostInviteStatus;
+  matchId?: string;
+  createdAt: number;
+  respondedAt?: number;
+};
+
+export type CloudPostInviteEvent =
+  | { type: "upsert"; invite: PostInvite }
+  | { type: "delete"; inviteId: string };
 
 export function canBroadcastPresence(privacy: PrivacySettings): boolean {
   return Boolean(privacy.showOnline) && !privacy.incognito;
@@ -398,6 +449,7 @@ export type CloudHydratePayload = {
   messagesByPerson?: Record<string, ChatMsg[]>;
   replyPaceByPerson?: Record<string, ReplyPaceSignal>;
   posts?: FeedPost[];
+  postInvites?: PostInvite[];
 };
 
 export type State = ReturnType<typeof createInitialState> & {
@@ -411,6 +463,7 @@ export type State = ReturnType<typeof createInitialState> & {
   setPostsFromCloud: (posts: FeedPost[]) => void;
   applyCloudFeedDelta: (delta: CloudFeedDelta) => void;
   applyCloudMatchEvent: (event: CloudMatchEvent) => void;
+  applyCloudPostInviteEvent: (event: CloudPostInviteEvent) => void;
   upsertCloudMessage: (personId: string, msg: ChatMsg, markRead?: boolean) => void;
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
@@ -435,6 +488,18 @@ export type State = ReturnType<typeof createInitialState> & {
   addPost: (post: { text: string; activityTag?: string; imageUrl?: string }) => void;
   toggleLikePost: (postId: string) => void;
   addCommentToPost: (postId: string, text: string) => void;
+  sendPostInvite: (postId: string, note?: string, overrideId?: string) => PostInvite | null;
+  cancelPostInvite: (inviteId: string) => void;
+  respondPostInvite: (
+    inviteId: string,
+    decision: "accepted" | "declined",
+    cloudMatchId?: string | null,
+  ) => {
+    accepted: boolean;
+    partnerId?: string;
+    postQuote?: PostQuote;
+    match?: MatchRecord;
+  };
   recordSwipe: (
     personId: string,
     kind: SwipeKind,
@@ -487,6 +552,7 @@ export const useApp = create<State>()(
                 matchIdByPerson: {},
                 replyPaceByPerson: {},
                 onlineByUserId: {},
+                postInvites: [],
                 localChatActivity: { matchId: null, status: "online" },
               },
         ),
@@ -555,8 +621,54 @@ export const useApp = create<State>()(
           messagesByPerson: payload.messagesByPerson ?? s.messagesByPerson,
           replyPaceByPerson: payload.replyPaceByPerson ?? s.replyPaceByPerson,
           posts: payload.posts !== undefined ? payload.posts : s.posts,
+          postInvites:
+            payload.postInvites !== undefined ? payload.postInvites : s.postInvites,
         })),
       setPostsFromCloud: (posts) => set({ posts }),
+      applyCloudPostInviteEvent: (event) =>
+        set((s) => {
+          if (event.type === "delete") {
+            return {
+              postInvites: s.postInvites.filter((inv) => inv.id !== event.inviteId),
+            };
+          }
+          const incoming = event.invite;
+          const prevIdx = s.postInvites.findIndex((inv) => inv.id === incoming.id);
+          const prev = prevIdx >= 0 ? s.postInvites[prevIdx] : undefined;
+          const nextInvites =
+            prevIdx >= 0
+              ? s.postInvites.map((inv, idx) => (idx === prevIdx ? incoming : inv))
+              : [incoming, ...s.postInvites];
+
+          const myId = s.cloudUserId ?? "me";
+          const isOutgoingAccepted =
+            incoming.requesterId === myId &&
+            incoming.status === "accepted" &&
+            prev?.status !== "accepted";
+
+          if (!isOutgoingAccepted) {
+            return { postInvites: nextInvites };
+          }
+
+          const partnerId = incoming.postAuthorId;
+          const partner = mergePeople(s.cloudPeople).find((p) => p.id === partnerId);
+          const nextMap = incoming.matchId
+            ? { ...s.matchIdByPerson, [partnerId]: incoming.matchId }
+            : s.matchIdByPerson;
+          const notif: NotificationItem = {
+            id: genId("notif"),
+            type: "match",
+            text: `${partner?.name ?? "貼文作者"} 接受了你的 +1 同頻邀約！`,
+            createdAt: Date.now(),
+            read: false,
+            targetPath: `/chat/${partnerId}`,
+          };
+          return {
+            postInvites: nextInvites,
+            matchIdByPerson: nextMap,
+            notifications: [notif, ...s.notifications].slice(0, 30),
+          };
+        }),
       applyCloudFeedDelta: (delta) =>
         set((s) => {
           if (delta.type === "post_insert") {
@@ -921,6 +1033,124 @@ export const useApp = create<State>()(
         });
       },
 
+      sendPostInvite: (postId, note, overrideId) => {
+        const state = get();
+        const post = state.posts.find((p) => p.id === postId);
+        if (!post || !post.authorId) return null;
+        if (state.matches.some((m) => m.personId === post.authorId)) return null;
+
+        const myId = state.cloudUserId ?? "me";
+        const existing = state.postInvites.find(
+          (inv) => inv.postId === postId && inv.requesterId === myId,
+        );
+        if (existing) return existing;
+
+        const trimmedNote = note?.trim().slice(0, 140) || undefined;
+        const created: PostInvite = {
+          id: overrideId ?? genId("inv"),
+          postId,
+          postAuthorId: post.authorId,
+          requesterId: myId,
+          requesterName: state.nickname || "我",
+          requesterAvatar: "💜",
+          postText: post.text,
+          activityTag: post.activityTag,
+          note: trimmedNote,
+          status: "pending",
+          createdAt: Date.now(),
+        };
+        set({ postInvites: [created, ...state.postInvites] });
+        return created;
+      },
+
+      cancelPostInvite: (inviteId) =>
+        set((s) => ({
+          postInvites: s.postInvites.filter((inv) => inv.id !== inviteId),
+        })),
+
+      respondPostInvite: (inviteId, decision, cloudMatchId) => {
+        const state = get();
+        const invite = state.postInvites.find((inv) => inv.id === inviteId);
+        if (!invite) return { accepted: false };
+
+        const now = Date.now();
+        const updatedInvites = state.postInvites.map((inv) =>
+          inv.id === inviteId
+            ? {
+                ...inv,
+                status: decision,
+                matchId: cloudMatchId ?? inv.matchId,
+                respondedAt: now,
+              }
+            : inv,
+        );
+
+        if (decision === "declined") {
+          set({ postInvites: updatedInvites });
+          return { accepted: false };
+        }
+
+        const myId = state.cloudUserId ?? "me";
+        const partnerId =
+          invite.requesterId === myId ? invite.postAuthorId : invite.requesterId;
+        const partner = mergePeople(state.cloudPeople).find((p) => p.id === partnerId);
+        const existingMatch = state.matches.find((m) => m.personId === partnerId);
+
+        const matchRecord: MatchRecord = existingMatch ?? {
+          personId: partnerId,
+          matchedAt: now,
+          expiresAt: now + DAY,
+          unread: 0,
+          isBlind: false,
+          blindMessagesCount: 0,
+          mode: "normal",
+        };
+
+        const nextMatches = existingMatch
+          ? state.matches
+          : [matchRecord, ...state.matches];
+
+        const nextMatchIdMap = cloudMatchId
+          ? { ...state.matchIdByPerson, [partnerId]: cloudMatchId }
+          : state.matchIdByPerson;
+
+        const nextNotifs = existingMatch
+          ? state.notifications
+          : [
+              {
+                id: genId("notif"),
+                type: "match" as const,
+                text: `你和${partner?.name ?? invite.requesterName ?? "新朋友"}因為貼文「想同頻 +1」配對成功！`,
+                createdAt: now,
+                read: false,
+                targetPath: `/chat/${partnerId}`,
+              },
+              ...state.notifications,
+            ].slice(0, 30);
+
+        set({
+          postInvites: updatedInvites,
+          matches: nextMatches,
+          matchIdByPerson: nextMatchIdMap,
+          admirerIds: state.admirerIds.filter((id) => id !== partnerId),
+          notifications: nextNotifs,
+        });
+
+        return {
+          accepted: true,
+          partnerId,
+          postQuote: {
+            postId: invite.postId,
+            author:
+              invite.postAuthorId === myId
+                ? state.nickname || "我"
+                : partner?.name ?? "PurCCer",
+            text: invite.postText,
+          },
+          match: matchRecord,
+        };
+      },
+
       recordSwipe: (personId, kind, opts) => {
         const now = Date.now();
         const state = get();
@@ -1244,6 +1474,9 @@ export const useApp = create<State>()(
             ? persisted.admirerIds
             : currentState.admirerIds,
           posts: Array.isArray(persisted.posts) ? persisted.posts : currentState.posts,
+          postInvites: Array.isArray(persisted.postInvites)
+            ? persisted.postInvites
+            : currentState.postInvites,
           dailySwipes: persisted.dailySwipes ?? currentState.dailySwipes,
           bio: typeof persisted.bio === "string" ? persisted.bio : currentState.bio,
           mbti:

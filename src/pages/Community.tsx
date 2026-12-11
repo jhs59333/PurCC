@@ -5,26 +5,33 @@ import { useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { useApp } from "@/lib/store";
+import { useApp, type FeedPost, type PostInvite } from "@/lib/store";
 import {
   addCloudPostComment,
+  cancelCloudPostInvite,
   createCloudPost,
+  createCloudPostInvite,
   fetchCloudPosts,
+  respondCloudPostInvite,
   toggleCloudPostLike,
   uploadMediaToStorage,
 } from "@/lib/backend";
 import { toast } from "sonner";
 import {
+  Check,
   Heart,
   ImagePlus,
   MessageCircle,
   MessageCircleHeart,
   Plus,
   Send,
+  Sparkles,
+  UserPlus,
   X,
 } from "lucide-react";
 
 const ACTIVITY_TAGS = ["喝咖啡", "攝影", "旅行", "連線寫 code", "看展", "爬山", "美食"];
+const INVITE_NOTE_CHIPS = ["我也想去！", "週末有空嗎？", "+1 算我一個 ✨"];
 
 export default function Community() {
   const tx = useTx();
@@ -36,10 +43,15 @@ export default function Community() {
     authMode,
     cloudUserId,
     posts,
+    matches,
+    postInvites,
     blocked,
     addPost,
     toggleLikePost,
     addCommentToPost,
+    sendPostInvite,
+    cancelPostInvite,
+    respondPostInvite,
     setPostsFromCloud,
   } = useApp();
 
@@ -51,7 +63,17 @@ export default function Community() {
 
   const [activeCommentsPostId, setActiveCommentsPostId] = useState<string | null>(null);
   const [commentInput, setCommentInput] = useState("");
+  const [inviteTargetPostId, setInviteTargetPostId] = useState<string | null>(null);
+  const [inviteNote, setInviteNote] = useState("");
+  const [submittingInvite, setSubmittingInvite] = useState(false);
+  const [respondingInviteId, setRespondingInviteId] = useState<string | null>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
+
+  const myActorId = authMode === "supabase" && cloudUserId ? cloudUserId : "me";
+  const matchedPersonIds = new Set(matches.map((m) => m.personId));
+  const incomingPendingInvites = postInvites.filter(
+    (inv) => inv.status === "pending" && inv.postAuthorId === myActorId,
+  );
 
   const visiblePosts = posts.filter((p) => {
     if (p.authorId && blocked.includes(p.authorId)) return false;
@@ -139,18 +161,120 @@ export default function Community() {
     }
   };
 
-  const startDmFromPost = (p: (typeof posts)[number]) => {
-    if (!p.authorId) return;
+  const openChatWithPostQuote = (
+    partnerId: string,
+    authorName: string,
+    postId: string,
+    postText: string,
+    customDraft?: string,
+  ) => {
     const starter =
-      lang === "en"
-        ? `Hey ${tx(p.author)}! Saw your post — counts me in ✨`
-        : `嗨 ${p.author}！看到你的動態好有感覺 ✨`;
-    nav(`/chat/${p.authorId}`, {
+      customDraft ??
+      (lang === "en"
+        ? `Hey ${tx(authorName)}! Saw your post — counts me in ✨`
+        : `嗨 ${authorName}！看到你的動態好有感覺 ✨`);
+    nav(`/chat/${partnerId}`, {
       state: {
         draft: starter,
-        postQuote: { postId: p.id, author: p.author, text: p.text },
+        postQuote: { postId, author: authorName, text: postText },
       },
     });
+  };
+
+  const handleOpenInviteComposer = (postId: string) => {
+    if (inviteTargetPostId === postId) {
+      setInviteTargetPostId(null);
+      setInviteNote("");
+      return;
+    }
+    setInviteTargetPostId(postId);
+    setInviteNote("");
+  };
+
+  const handleSendInvite = async (p: FeedPost) => {
+    if (!p.authorId || submittingInvite) return;
+    setSubmittingInvite(true);
+    try {
+      let cloudInviteId: string | undefined;
+      if (
+        authMode === "supabase" &&
+        cloudUserId &&
+        !p.authorId.startsWith("p") &&
+        !p.id.startsWith("po")
+      ) {
+        cloudInviteId = await createCloudPostInvite({
+          postId: p.id,
+          postAuthorId: p.authorId,
+          requesterId: cloudUserId,
+          note: inviteNote,
+        });
+      }
+      sendPostInvite(p.id, inviteNote, cloudInviteId);
+      setInviteTargetPostId(null);
+      setInviteNote("");
+      toast.success(t("已送出「想同頻 +1」邀約 ✨", "Sent +1 invite ✨"));
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : t("送出邀約失敗，請稍後再試", "Failed to send invite"),
+      );
+    } finally {
+      setSubmittingInvite(false);
+    }
+  };
+
+  const handleCancelInvite = async (inv: PostInvite) => {
+    try {
+      if (authMode === "supabase" && cloudUserId && !inv.id.startsWith("inv_")) {
+        await cancelCloudPostInvite(inv.id);
+      }
+      cancelPostInvite(inv.id);
+      toast.info(t("已收回 +1 邀約", "Cancelled +1 invite"));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : t("無法取消邀約", "Could not cancel invite"));
+    }
+  };
+
+  const handleRespondInvite = async (
+    inv: PostInvite,
+    decision: "accepted" | "declined",
+  ) => {
+    if (respondingInviteId) return;
+    setRespondingInviteId(inv.id);
+    try {
+      let cloudMatchId: string | null = null;
+      if (authMode === "supabase" && cloudUserId && !inv.id.startsWith("inv_")) {
+        const res = await respondCloudPostInvite(inv.id, decision);
+        cloudMatchId = res.matchId;
+      }
+      const outcome = respondPostInvite(inv.id, decision, cloudMatchId);
+      if (decision === "declined") {
+        toast.info(t("已婉拒這次邀約", "Declined invite"));
+        return;
+      }
+      if (outcome.accepted && outcome.partnerId && outcome.postQuote) {
+        const isMyPost = inv.postAuthorId === myActorId;
+        const partnerName = isMyPost ? inv.requesterName : outcome.postQuote.author;
+        toast.success(
+          t(`已接受並配對成功！帶你去跟 ${partnerName} 開聊 💜`, `Matched with ${partnerName}! 💜`),
+        );
+        const starter = isMyPost
+          ? lang === "en"
+            ? `Hey ${tx(partnerName)}! Glad you +1'd my post — let's chat!`
+            : `嗨 ${partnerName}！謝謝你對我的貼文按 +1，一起聊聊吧 ✨`
+          : undefined;
+        openChatWithPostQuote(
+          outcome.partnerId,
+          outcome.postQuote.author,
+          outcome.postQuote.postId,
+          outcome.postQuote.text,
+          starter,
+        );
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : t("處理邀約失敗", "Could not respond to invite"));
+    } finally {
+      setRespondingInviteId(null);
+    }
   };
 
   return (
@@ -271,12 +395,89 @@ export default function Community() {
 
         {/* 貼文列表 */}
         <div className="flex-1 overflow-y-auto px-5 pb-[88px] space-y-3">
+          {incomingPendingInvites.length > 0 && (
+            <section
+              aria-label={t("收到的想同頻 +1 邀約", "Incoming +1 invites")}
+              className="rounded-3xl glass-strong border border-primary/35 p-3.5 space-y-2.5 animate-slide-up"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold flex items-center gap-1.5 text-primary-glow">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {t("想同頻 +1 邀約", "Incoming +1 invites")}
+                </p>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/20 text-primary-glow font-semibold">
+                  {incomingPendingInvites.length}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {incomingPendingInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="rounded-2xl bg-background/60 border border-border p-3 space-y-2"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="h-8 w-8 rounded-full bg-gradient-warm grid place-items-center text-sm shrink-0">
+                        {inv.requesterAvatar}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">{tx(inv.requesterName)}</span>
+                          {inv.activityTag && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary-glow">
+                              #{tx(inv.activityTag)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {inv.postText}
+                        </p>
+                      </div>
+                    </div>
+                    {inv.note && (
+                      <p className="text-xs rounded-xl bg-primary/10 border border-primary/20 px-2.5 py-1.5 text-foreground/95">
+                        「{inv.note}」
+                      </p>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={respondingInviteId === inv.id}
+                        onClick={() => handleRespondInvite(inv, "accepted")}
+                        className="ripple press flex-1 py-1.5 rounded-xl bg-gradient-primary text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {t("接受並開聊", "Accept & Chat")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={respondingInviteId === inv.id}
+                        onClick={() => handleRespondInvite(inv, "declined")}
+                        className="press px-3 py-1.5 rounded-xl border border-border text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                      >
+                        {t("婉拒", "Decline")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {visiblePosts.length === 0 && (
             <div className="py-14 text-center text-xs text-muted-foreground">
               {t("這個話題暫時還沒有貼文，當第一個分享的人吧 💜", "No posts in this tag yet — be the first to share 💜")}
             </div>
           )}
-          {visiblePosts.map((p, i) => (
+          {visiblePosts.map((p, i) => {
+            const myInvite = p.authorId
+              ? postInvites.find((inv) => inv.postId === p.id && inv.requesterId === myActorId)
+              : undefined;
+            const isMatchedAuthor = p.authorId ? matchedPersonIds.has(p.authorId) : false;
+            const incomingCount = !p.authorId
+              ? incomingPendingInvites.filter((inv) => inv.postId === p.id).length
+              : 0;
+
+            return (
             <article
               key={p.id}
               style={{ animationDelay: `${i * 60}ms` }}
@@ -321,7 +522,7 @@ export default function Community() {
                 )
               )}
 
-              <footer className="mt-3 flex items-center gap-4 text-xs text-muted-foreground">
+              <footer className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                 <button onClick={() => handleToggleLike(p)} className="press flex items-center gap-1.5 group">
                   <Heart
                     className={`h-4 w-4 transition ${
@@ -336,17 +537,109 @@ export default function Community() {
                 >
                   <MessageCircle className="h-4 w-4" /> {p.commentsList.length}
                 </button>
-                {p.authorId && (
+
+                {!p.authorId && incomingCount > 0 && (
+                  <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
+                    {t(`${incomingCount} 人想同頻 +1`, `${incomingCount} +1 pending`)}
+                  </span>
+                )}
+
+                {p.authorId && (isMatchedAuthor || myInvite?.status === "accepted") && (
                   <button
-                    onClick={() => startDmFromPost(p)}
+                    onClick={() =>
+                      openChatWithPostQuote(p.authorId!, p.author, p.id, p.text)
+                    }
                     className="press ml-auto flex items-center gap-1 text-primary-glow px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 hover:bg-primary/25"
                   >
-                    <MessageCircleHeart className="h-3.5 w-3.5" /> {t("私訊搭話", "Reply in DM")}
+                    <MessageCircleHeart className="h-3.5 w-3.5" /> {t("去聊天", "Open Chat")}
+                  </button>
+                )}
+
+                {p.authorId && !isMatchedAuthor && myInvite?.status === "pending" && (
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCancelInvite(myInvite)}
+                      className="press flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 text-primary-glow text-[11px]"
+                    >
+                      <Check className="h-3 w-3" /> {t("已 +1 · 取消", "+1 Sent · Cancel")}
+                    </button>
+                    {authMode !== "supabase" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRespondInvite(myInvite, "accepted")}
+                        className="press flex items-center gap-1 px-2 py-1 rounded-full border border-success/40 bg-success/10 text-success text-[10px]"
+                      >
+                        <Sparkles className="h-3 w-3" /> {t("模擬對方確認", "Simulate Accept")}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {p.authorId && !isMatchedAuthor && myInvite?.status === "declined" && (
+                  <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full border border-border text-muted-foreground">
+                    {t("對方暫未同頻", "Declined")}
+                  </span>
+                )}
+
+                {p.authorId && !isMatchedAuthor && !myInvite && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenInviteComposer(p.id)}
+                    className="press ml-auto flex items-center gap-1 text-primary-glow px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 hover:bg-primary/25"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> {t("想同頻 +1", "Sync +1")}
                   </button>
                 )}
               </footer>
+
+              {p.authorId && !isMatchedAuthor && !myInvite && inviteTargetPostId === p.id && (
+                <div className="mt-3 pt-3 border-t border-border/70 space-y-2 animate-slide-down">
+                  <div className="flex flex-wrap gap-1.5">
+                    {INVITE_NOTE_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => setInviteNote(tx(chip))}
+                        className="press text-[11px] px-2.5 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary-glow"
+                      >
+                        {tx(chip)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={inviteNote}
+                      maxLength={140}
+                      onChange={(e) => setInviteNote(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && handleSendInvite(p)}
+                      placeholder={t("附上一句輕鬆留言（選填）…", "Add an optional quick note…")}
+                      className="flex-1 h-9 px-3 rounded-full bg-input border border-border text-xs outline-none focus:border-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInviteTargetPostId(null);
+                        setInviteNote("");
+                      }}
+                      className="press text-xs px-2.5 py-1.5 text-muted-foreground"
+                    >
+                      {tx("取消")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submittingInvite}
+                      onClick={() => handleSendInvite(p)}
+                      className="ripple press px-3 py-1.5 rounded-full bg-gradient-primary text-primary-foreground text-xs font-medium disabled:opacity-50"
+                    >
+                      {t("送出 +1", "Send +1")}
+                    </button>
+                  </div>
+                </div>
+              )}
             </article>
-          ))}
+            );
+          })}
         </div>
         <TabBar />
 
