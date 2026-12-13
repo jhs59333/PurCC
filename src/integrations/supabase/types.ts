@@ -104,6 +104,60 @@ export type Database = {
           },
         ]
       }
+      media_capsules: {
+        Row: {
+          caption: string
+          created_at: string
+          duration_sec: number | null
+          id: string
+          match_id: string
+          media_type: string
+          owner_id: string
+          required_turns: number
+          storage_path: string
+          unlocked_at: string | null
+        }
+        Insert: {
+          caption?: string
+          created_at?: string
+          duration_sec?: number | null
+          id?: string
+          match_id: string
+          media_type: string
+          owner_id: string
+          required_turns?: number
+          storage_path: string
+          unlocked_at?: string | null
+        }
+        Update: {
+          caption?: string
+          created_at?: string
+          duration_sec?: number | null
+          id?: string
+          match_id?: string
+          media_type?: string
+          owner_id?: string
+          required_turns?: number
+          storage_path?: string
+          unlocked_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "media_capsules_match_id_fkey"
+            columns: ["match_id"]
+            isOneToOne: false
+            referencedRelation: "matches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "media_capsules_owner_id_fkey"
+            columns: ["owner_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       matches: {
         Row: {
           blind_messages_count: number

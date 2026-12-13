@@ -11,10 +11,13 @@ import type {
   ChatMsg,
   CloudFeedDelta,
   CloudMatchEvent,
+  CloudMediaCapsuleEvent,
   CloudPostInviteEvent,
   DiscoverMode,
   FeedPost,
   MatchRecord,
+  MediaCapsule,
+  MediaCapsuleType,
   PlanTier,
   PostInvite,
   PostInviteStatus,
@@ -1508,5 +1511,193 @@ export async function submitLivenessVerification(
     confidence: typeof res.confidence === "number" ? res.confidence : 0.9,
     gesture: (res.gesture ?? "peace") as LivenessGesture,
     selfieDestroyed: res.selfieDestroyed !== false,
+  };
+}
+
+// ---------- Mutual-Turn Unlocked Private Media Capsules ----------
+
+export const PRIVATE_CAPSULES_BUCKET = "private-capsules";
+
+function mapMediaCapsuleRow(
+  row: Tables<"media_capsules">,
+  myUserId: string,
+  partnerId: string,
+): MediaCapsule {
+  return {
+    id: row.id,
+    matchId: row.match_id,
+    personId: partnerId,
+    ownerIsMe: row.owner_id === myUserId,
+    mediaType: row.media_type === "voice" ? "voice" : "photo",
+    storagePath: row.storage_path,
+    caption: row.caption || "",
+    durationSec: row.duration_sec ?? undefined,
+    requiredTurns: row.required_turns,
+    unlockedAt: row.unlocked_at ? new Date(row.unlocked_at).getTime() : null,
+    createdAt: new Date(row.created_at).getTime(),
+  };
+}
+
+export async function uploadPrivateMediaCapsule(
+  userId: string,
+  blob: Blob,
+  ext: string,
+): Promise<string> {
+  const cleanExt = ext.replace(/[^a-zA-Z0-9]/g, "") || "bin";
+  const path = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${cleanExt}`;
+  const { error } = await supabase.storage
+    .from(PRIVATE_CAPSULES_BUCKET)
+    .upload(path, blob, {
+      upsert: false,
+      contentType: blob.type || undefined,
+    });
+  if (error) {
+    throw new Error(error.message || "私密膠囊媒體上傳失敗");
+  }
+  return path;
+}
+
+export async function createCloudMediaCapsule(params: {
+  matchId: string;
+  ownerId: string;
+  mediaType: MediaCapsuleType;
+  storagePath: string;
+  caption?: string;
+  durationSec?: number;
+  requiredTurns: number;
+}): Promise<MediaCapsule> {
+  const { data, error } = await supabase
+    .from("media_capsules")
+    .insert({
+      match_id: params.matchId,
+      owner_id: params.ownerId,
+      media_type: params.mediaType,
+      storage_path: params.storagePath,
+      caption: (params.caption ?? "").trim().slice(0, 120),
+      duration_sec:
+        params.mediaType === "voice"
+          ? Math.max(1, Math.min(15, params.durationSec ?? 8))
+          : null,
+      required_turns: Math.max(1, Math.min(10, params.requiredTurns)),
+    })
+    .select("*")
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || "無法建立私密膠囊");
+  }
+  return mapMediaCapsuleRow(data, params.ownerId, "");
+}
+
+export async function fetchCloudMediaCapsules(
+  myUserId: string,
+  matchIdByPerson: Record<string, string>,
+): Promise<Record<string, MediaCapsule[]>> {
+  const personByMatchId = new Map<string, string>();
+  const matchIds: string[] = [];
+  for (const [personId, matchId] of Object.entries(matchIdByPerson)) {
+    if (matchId) {
+      personByMatchId.set(matchId, personId);
+      matchIds.push(matchId);
+    }
+  }
+  if (!matchIds.length) return {};
+
+  const { data: rows, error } = await supabase
+    .from("media_capsules")
+    .select("*")
+    .in("match_id", matchIds)
+    .order("created_at", { ascending: false });
+
+  if (error || !rows?.length) {
+    if (error) console.warn("fetchCloudMediaCapsules:", error.message);
+    return {};
+  }
+
+  const out: Record<string, MediaCapsule[]> = {};
+  for (const row of rows) {
+    const partnerId = personByMatchId.get(row.match_id);
+    if (!partnerId) continue;
+    if (!out[partnerId]) out[partnerId] = [];
+    out[partnerId].push(mapMediaCapsuleRow(row, myUserId, partnerId));
+  }
+  return out;
+}
+
+export type UnlockMediaCapsuleResponse = {
+  unlocked: boolean;
+  capsuleId: string;
+  mediaType: MediaCapsuleType;
+  signedUrl: string;
+  expiresInSec: number;
+  expiresAt: string;
+  mutualTurns: number;
+  requiredTurns: number;
+  unlockedAt: string | null;
+};
+
+export async function requestUnlockMediaCapsule(
+  capsuleId: string,
+): Promise<UnlockMediaCapsuleResponse> {
+  const { data, error } = await supabase.functions.invoke("unlock-media-capsule", {
+    body: { capsuleId },
+  });
+  if (error) {
+    throw new Error(await extractFunctionErrorMessage(error, "解鎖私密膠囊失敗"));
+  }
+  const res = data as Partial<UnlockMediaCapsuleResponse> & { error?: string };
+  if (!res?.unlocked || !res.signedUrl) {
+    throw new Error(res?.error || "無法取得短效解鎖連結");
+  }
+  return {
+    unlocked: true,
+    capsuleId: res.capsuleId ?? capsuleId,
+    mediaType: res.mediaType === "voice" ? "voice" : "photo",
+    signedUrl: res.signedUrl,
+    expiresInSec: typeof res.expiresInSec === "number" ? res.expiresInSec : 120,
+    expiresAt: res.expiresAt ?? new Date(Date.now() + 120_000).toISOString(),
+    mutualTurns: typeof res.mutualTurns === "number" ? res.mutualTurns : 0,
+    requiredTurns: typeof res.requiredTurns === "number" ? res.requiredTurns : 3,
+    unlockedAt: res.unlockedAt ?? null,
+  };
+}
+
+export function subscribeToCloudMediaCapsules(
+  matchId: string,
+  myUserId: string,
+  partnerId: string,
+  onEvent: (ev: CloudMediaCapsuleEvent) => void,
+): () => void {
+  const channel = supabase
+    .channel(`media-capsules-${matchId}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "media_capsules",
+        filter: `match_id=eq.${matchId}`,
+      },
+      (payload) => {
+        if (payload.eventType === "DELETE") {
+          const oldRow = payload.old as Partial<Tables<"media_capsules">>;
+          if (oldRow?.id) {
+            onEvent({ type: "delete", personId: partnerId, capsuleId: oldRow.id });
+          }
+          return;
+        }
+        const row = payload.new as Tables<"media_capsules">;
+        if (row?.id) {
+          onEvent({
+            type: "upsert",
+            personId: partnerId,
+            capsule: mapMediaCapsuleRow(row, myUserId, partnerId),
+          });
+        }
+      },
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
   };
 }

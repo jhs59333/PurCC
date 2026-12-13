@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   fetchCloudDiscoverData,
   fetchCloudMatchesAndMessages,
+  fetchCloudMediaCapsules,
   fetchCloudPostInvites,
   fetchCloudPosts,
   fetchCloudProfile,
@@ -33,6 +34,10 @@ async function syncAllForUser(userId: string, email: string) {
     fetchCloudPosts(userId),
     fetchCloudPostInvites(userId),
   ]);
+  const capsulesByPerson = await fetchCloudMediaCapsules(
+    userId,
+    matchesBundle.matchIdByPerson,
+  ).catch(() => ({}));
 
   const mergedPeopleMap = new Map(discover.people.map((p) => [p.id, p]));
   for (const p of matchesBundle.partnerProfiles) {
@@ -90,6 +95,7 @@ async function syncAllForUser(userId: string, email: string) {
     replyPaceByPerson,
     posts,
     postInvites,
+    capsulesByPerson,
   });
 
   if (useApp.getState().stage === "wallet") {

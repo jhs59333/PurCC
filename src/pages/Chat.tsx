@@ -5,24 +5,33 @@ import { PhoneShell } from "@/components/PhoneShell";
 import { PEOPLE, type Person } from "@/lib/mock";
 import {
   canBroadcastPresence,
+  computeMutualTurns,
   isPersonVisibleOnline,
   mergePeople,
   useApp,
   type ChatMsg,
+  type MediaCapsule,
+  type MediaCapsuleType,
   type PostQuote,
 } from "@/lib/store";
 import {
+  createCloudMediaCapsule,
   deleteCloudMatch,
   ensureCloudMatch,
   extendCloudMatch,
   markCloudMessagesRead,
+  requestUnlockMediaCapsule,
   sendCloudMessage,
+  subscribeToCloudMediaCapsules,
   subscribeToCloudMessages,
   subscribeToIcebreakerChannel,
   toggleCloudBlock,
   toggleCloudMessageLove,
   uploadMediaToStorage,
+  uploadPrivateMediaCapsule,
 } from "@/lib/backend";
+import { compressImageToDataUrl } from "@/lib/imageUpload";
+import { MediaCapsuleCard } from "@/components/MediaCapsuleCard";
 import {
   detectChatCoachStage,
   EXPIRING_THRESHOLD_MS,
@@ -47,9 +56,11 @@ import { toast } from "sonner";
 import {
   ArrowLeft,
   BadgeCheck,
+  Camera,
   Clock,
   EyeOff,
   Loader2,
+  Lock,
   Mic,
   MoreVertical,
   Pause,
@@ -89,11 +100,15 @@ export default function Chat() {
     verified,
     soulProfile,
     posts,
+    capsulesByPerson,
     onlineByUserId,
     setLocalChatActivity,
     addMessage,
     upsertCloudMessage,
     setMatchId,
+    addMediaCapsule,
+    markMediaCapsuleUnlocked,
+    applyCloudMediaCapsuleEvent,
     toggleLoveMessage,
     markChatRead,
     extendMatch,
@@ -125,6 +140,14 @@ export default function Chat() {
 
   const [showEmoji, setShowEmoji] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [showCapsuleModal, setShowCapsuleModal] = useState(false);
+  const [capsuleType, setCapsuleType] = useState<MediaCapsuleType>("photo");
+  const [capsuleTurns, setCapsuleTurns] = useState<number>(3);
+  const [capsuleCaption, setCapsuleCaption] = useState("");
+  const [capsuleDuration, setCapsuleDuration] = useState<number>(12);
+  const [capsuleUploading, setCapsuleUploading] = useState(false);
+  const [unlockingCapsuleId, setUnlockingCapsuleId] = useState<string | null>(null);
+  const capsulePhotoInputRef = useRef<HTMLInputElement>(null);
   const [voice, setVoice] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
@@ -193,10 +216,11 @@ export default function Chat() {
     setTyping(false);
   }, [person.id, cloudMatchId, markChatRead, setLocalChatActivity]);
 
-  // Realtime subscription for Supabase cloud matches
+  // Realtime subscription for Supabase cloud matches & private media capsules
   useEffect(() => {
     if (!isCloudPartner || !cloudUserId) return;
-    let unsub: (() => void) | undefined;
+    let unsubMsgs: (() => void) | undefined;
+    let unsubCapsules: (() => void) | undefined;
     let cancelled = false;
 
     const init = async () => {
@@ -210,7 +234,7 @@ export default function Chat() {
       }
       if (!mId || cancelled) return;
       markCloudMessagesRead(mId, cloudUserId).catch(() => {});
-      unsub = subscribeToCloudMessages(
+      unsubMsgs = subscribeToCloudMessages(
         mId,
         cloudUserId,
         (incoming) => {
@@ -223,12 +247,19 @@ export default function Chat() {
           upsertCloudMessage(person.id, updated, true);
         },
       );
+      unsubCapsules = subscribeToCloudMediaCapsules(
+        mId,
+        cloudUserId,
+        person.id,
+        applyCloudMediaCapsuleEvent,
+      );
     };
     init();
 
     return () => {
       cancelled = true;
-      unsub?.();
+      unsubMsgs?.();
+      unsubCapsules?.();
     };
   }, [
     isCloudPartner,
@@ -239,6 +270,7 @@ export default function Chat() {
     match?.mode,
     setMatchId,
     upsertCloudMessage,
+    applyCloudMediaCapsuleEvent,
   ]);
 
   const { remainHours, progressPct, isUrgent } = useMemo(() => {
@@ -768,6 +800,145 @@ export default function Chat() {
   const isPartnerRecording =
     partnerInThisRoom && partnerPresence?.status === "recording";
 
+  const personCapsules = capsulesByPerson[person.id] ?? [];
+  const turnStats = useMemo(() => computeMutualTurns(msgs), [msgs]);
+
+  const handleUnlockCapsule = async (capsule: MediaCapsule) => {
+    if (unlockingCapsuleId) return;
+    setUnlockingCapsuleId(capsule.id);
+    try {
+      if (isCloudPartner && capsule.storagePath) {
+        const res = await requestUnlockMediaCapsule(capsule.id);
+        markMediaCapsuleUnlocked(person.id, capsule.id, {
+          signedUrl: res.signedUrl,
+          signedUrlExpiresAt: Date.parse(res.expiresAt) || Date.now() + 120_000,
+          unlockedAt: res.unlockedAt ? Date.parse(res.unlockedAt) : Date.now(),
+        });
+        toast.success(
+          t(
+            "已透過雙向互動簽發 2 分鐘短效解鎖連結 🔓",
+            "Unlocked via mutual turns (120s signed URL) 🔓",
+          ),
+        );
+      } else {
+        if (!capsule.ownerIsMe && turnStats.mutualTurns < capsule.requiredTurns) {
+          toast.error(
+            t(
+              `還需要雙方各達 ${capsule.requiredTurns} 句互動才能解鎖`,
+              `Reach ${capsule.requiredTurns} mutual turns first`,
+            ),
+          );
+          return;
+        }
+        markMediaCapsuleUnlocked(person.id, capsule.id, { unlockedAt: Date.now() });
+        toast.success(t("已解鎖私密膠囊 🔓", "Private capsule unlocked 🔓"));
+      }
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : t("解鎖私密膠囊失敗", "Failed to unlock capsule"),
+      );
+    } finally {
+      setUnlockingCapsuleId(null);
+    }
+  };
+
+  const handleCreatePhotoCapsule = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || capsuleUploading) return;
+    setCapsuleUploading(true);
+    try {
+      const localUrl = await compressImageToDataUrl(file, 640, 0.82).catch(() => undefined);
+      if (isCloudPartner && cloudUserId) {
+        let mId = cloudMatchId;
+        if (!mId) {
+          mId = (await ensureCloudMatch(cloudUserId, person.id)) ?? undefined;
+          if (mId) setMatchId(person.id, mId);
+        }
+        if (mId) {
+          const ext = file.name.split(".").pop() || "jpg";
+          const storagePath = await uploadPrivateMediaCapsule(cloudUserId, file, ext);
+          const created = await createCloudMediaCapsule({
+            matchId: mId,
+            ownerId: cloudUserId,
+            mediaType: "photo",
+            storagePath,
+            caption: capsuleCaption || "等你們深聊後才能看的私密照 🔒",
+            requiredTurns: capsuleTurns,
+          });
+          addMediaCapsule(person.id, { ...created, localMediaUrl: localUrl });
+          setShowCapsuleModal(false);
+          setCapsuleCaption("");
+          toast.success(t("已埋藏私密照片膠囊到 Private Bucket 🔒", "Buried private photo capsule 🔒"));
+          return;
+        }
+      }
+      addMediaCapsule(person.id, {
+        ownerIsMe: true,
+        mediaType: "photo",
+        caption: capsuleCaption || "等你們深聊後才能看的私密照 🔒",
+        requiredTurns: capsuleTurns,
+        localMediaUrl: localUrl ?? person.photo,
+      });
+      setShowCapsuleModal(false);
+      setCapsuleCaption("");
+      toast.success(t("已埋藏私密照片膠囊 🔒", "Buried private photo capsule 🔒"));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : t("埋藏膠囊失敗", "Failed to create capsule"));
+    } finally {
+      setCapsuleUploading(false);
+    }
+  };
+
+  const handleCreateVoiceCapsule = async () => {
+    if (capsuleUploading) return;
+    setCapsuleUploading(true);
+    const cappedSec = Math.max(1, Math.min(15, capsuleDuration));
+    try {
+      if (isCloudPartner && cloudUserId) {
+        let mId = cloudMatchId;
+        if (!mId) {
+          mId = (await ensureCloudMatch(cloudUserId, person.id)) ?? undefined;
+          if (mId) setMatchId(person.id, mId);
+        }
+        if (mId) {
+          const voiceBlob = new Blob([`PURCC_VOICE_CAPSULE_${cappedSec}s`], {
+            type: "audio/webm",
+          });
+          const storagePath = await uploadPrivateMediaCapsule(cloudUserId, voiceBlob, "webm");
+          const created = await createCloudMediaCapsule({
+            matchId: mId,
+            ownerId: cloudUserId,
+            mediaType: "voice",
+            storagePath,
+            caption: capsuleCaption || `給你的 ${cappedSec} 秒私密語音膠囊 🎙️`,
+            durationSec: cappedSec,
+            requiredTurns: capsuleTurns,
+          });
+          addMediaCapsule(person.id, created);
+          setShowCapsuleModal(false);
+          setCapsuleCaption("");
+          toast.success(t("已埋藏 15 秒語音膠囊到 Private Bucket 🎙️", "Buried voice capsule 🎙️"));
+          return;
+        }
+      }
+      addMediaCapsule(person.id, {
+        ownerIsMe: true,
+        mediaType: "voice",
+        caption: capsuleCaption || `給你的 ${cappedSec} 秒私密語音膠囊 🎙️`,
+        durationSec: cappedSec,
+        requiredTurns: capsuleTurns,
+      });
+      setShowCapsuleModal(false);
+      setCapsuleCaption("");
+      toast.success(t("已埋藏私密語音膠囊 🎙️", "Buried voice capsule 🎙️"));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : t("埋藏膠囊失敗", "Failed to create capsule"));
+    } finally {
+      setCapsuleUploading(false);
+    }
+  };
+
   const isMutualVerified = Boolean(verified && person.verified && !blindLocked);
 
   return (
@@ -1059,6 +1230,22 @@ export default function Chat() {
           onClick={() => showMenu && setShowMenu(false)}
           className="relative flex-1 overflow-y-auto px-4 py-3 space-y-2"
         >
+          {personCapsules.length > 0 && (
+            <div className="space-y-2 pb-1">
+              {personCapsules.map((cap) => (
+                <MediaCapsuleCard
+                  key={cap.id}
+                  capsule={cap}
+                  partnerName={blindLocked ? tx("神秘人") : tx(person.name)}
+                  myCount={turnStats.myCount}
+                  partnerCount={turnStats.partnerCount}
+                  mutualTurns={turnStats.mutualTurns}
+                  unlocking={unlockingCapsuleId === cap.id}
+                  onUnlock={handleUnlockCapsule}
+                />
+              ))}
+            </div>
+          )}
           {msgs.length === 0 && (
             <div className="py-10 text-center text-xs text-muted-foreground">
               {t("先打聲招呼，開啟你們的第一段對話吧 💜", "Say hello to start your first conversation 💜")}
@@ -1269,7 +1456,16 @@ export default function Chat() {
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowCapsuleModal(true)}
+                aria-label={t("埋藏私密膠囊", "Bury private capsule")}
+                className="press p-2 rounded-full text-primary-glow hover:bg-primary/15"
+                title={t("埋藏雙向解鎖私密膠囊", "Bury mutual-turn private capsule")}
+              >
+                <Lock className="h-4 w-4" />
+              </button>
               <button
                 onClick={() => setVoice(!voice)}
                 className={`press p-2 rounded-full ${voice ? "bg-primary/20 text-primary-glow" : "text-muted-foreground"}`}
@@ -1309,6 +1505,128 @@ export default function Chat() {
             </div>
           )}
         </div>
+
+        {showCapsuleModal && (
+          <div
+            className="absolute inset-0 z-50 bg-background/75 backdrop-blur-sm flex items-end"
+            onClick={() => setShowCapsuleModal(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full rounded-t-3xl bg-card border-t border-border p-5 space-y-4 animate-slide-up"
+            >
+              <div className="flex items-center justify-between">
+                <p className="font-bold text-sm flex items-center gap-2">
+                  <Lock className="h-4 w-4 text-primary" />
+                  {t("埋藏「雙向對話解鎖」私密膠囊", "Bury Private Media Capsule")}
+                </p>
+                <button type="button" onClick={() => setShowCapsuleModal(false)} className="press">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCapsuleType("photo")}
+                  className={`press py-2.5 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                    capsuleType === "photo"
+                      ? "bg-primary/20 border-primary text-primary-glow"
+                      : "border-border text-muted-foreground"
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" /> {t("模糊生活照", "Blurred Photo")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCapsuleType("voice")}
+                  className={`press py-2.5 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                    capsuleType === "voice"
+                      ? "bg-primary/20 border-primary text-primary-glow"
+                      : "border-border text-muted-foreground"
+                  }`}
+                >
+                  <Mic className="h-3.5 w-3.5" /> {t("15 秒語音膠囊", "15s Voice Capsule")}
+                </button>
+              </div>
+
+              <div>
+                <p className="text-[11px] text-muted-foreground mb-1.5">
+                  {t("需雙方各自傳送達幾句對話才可解鎖：", "Mutual conversation turns required:")}
+                </p>
+                <div className="flex gap-2">
+                  {[2, 3, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setCapsuleTurns(n)}
+                      className={`press flex-1 py-1.5 rounded-xl border text-xs font-mono ${
+                        capsuleTurns === n
+                          ? "bg-primary/20 border-primary text-primary-glow"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {t(`各 ${n} 句`, `${n} turns`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <input
+                value={capsuleCaption}
+                maxLength={120}
+                onChange={(e) => setCapsuleCaption(e.target.value)}
+                placeholder={t("給對方的線索提示（選填）…", "Teaser caption (optional)…")}
+                className="w-full h-10 px-3.5 rounded-xl bg-input border border-border text-xs outline-none focus:border-primary"
+              />
+
+              {capsuleType === "photo" ? (
+                <>
+                  <input
+                    ref={capsulePhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleCreatePhotoCapsule}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={capsuleUploading}
+                    onClick={() => capsulePhotoInputRef.current?.click()}
+                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-xs font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Camera className="h-4 w-4" />
+                    {t("選擇私密照片並埋藏膠囊", "Choose Photo & Bury Capsule")}
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">{t("語音長度（最長 15 秒）", "Voice length (max 15s)")}</span>
+                    <span className="font-mono text-primary-glow font-bold">{capsuleDuration}s</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={3}
+                    max={15}
+                    value={capsuleDuration}
+                    onChange={(e) => setCapsuleDuration(Number(e.target.value))}
+                    className="w-full accent-primary"
+                  />
+                  <button
+                    type="button"
+                    disabled={capsuleUploading}
+                    onClick={handleCreateVoiceCapsule}
+                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-xs font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Mic className="h-4 w-4" />
+                    {t(`埋藏 ${capsuleDuration}s 私密語音膠囊`, `Bury ${capsuleDuration}s Voice Capsule`)}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {revealModal && (
           <BlindRevealModal

@@ -314,6 +314,32 @@ function createInitialDemoData(now = Date.now()) {
         createdAt: now - 18 * 60000,
       },
     ] as PostInvite[],
+    capsulesByPerson: {
+      p0: [
+        {
+          id: "cap_demo_p0",
+          personId: "p0",
+          ownerIsMe: false,
+          mediaType: "photo",
+          caption: "週末去陽明山偷拍的秘密日落 🌅",
+          requiredTurns: 2,
+          createdAt: now - 45 * 60000,
+          localMediaUrl: PEOPLE[0]?.photo,
+        },
+      ],
+      p1: [
+        {
+          id: "cap_demo_p1",
+          personId: "p1",
+          ownerIsMe: false,
+          mediaType: "voice",
+          caption: "在雨天咖啡廳錄給你的 12 秒悄悄話 ☕️",
+          durationSec: 12,
+          requiredTurns: 2,
+          createdAt: now - 55 * 60000,
+        },
+      ],
+    } as Record<string, MediaCapsule[]>,
   };
 }
 
@@ -367,6 +393,47 @@ export type PostInvite = {
 export type CloudPostInviteEvent =
   | { type: "upsert"; invite: PostInvite }
   | { type: "delete"; inviteId: string };
+
+export type MediaCapsuleType = "photo" | "voice";
+
+export type MediaCapsule = {
+  id: string;
+  matchId?: string;
+  personId: string;
+  ownerIsMe: boolean;
+  mediaType: MediaCapsuleType;
+  storagePath?: string;
+  caption: string;
+  durationSec?: number;
+  requiredTurns: number;
+  unlockedAt?: number | null;
+  createdAt: number;
+  localMediaUrl?: string;
+  signedUrl?: string;
+  signedUrlExpiresAt?: number;
+};
+
+export type CloudMediaCapsuleEvent =
+  | { type: "upsert"; personId: string; capsule: MediaCapsule }
+  | { type: "delete"; personId: string; capsuleId: string };
+
+export function computeMutualTurns(messages: ChatMsg[]): {
+  myCount: number;
+  partnerCount: number;
+  mutualTurns: number;
+} {
+  let myCount = 0;
+  let partnerCount = 0;
+  for (const m of messages) {
+    if (m.mine) myCount++;
+    else partnerCount++;
+  }
+  return {
+    myCount,
+    partnerCount,
+    mutualTurns: Math.min(myCount, partnerCount),
+  };
+}
 
 export function canBroadcastPresence(privacy: PrivacySettings): boolean {
   return Boolean(privacy.showOnline) && !privacy.incognito;
@@ -452,6 +519,7 @@ export type CloudHydratePayload = {
   replyPaceByPerson?: Record<string, ReplyPaceSignal>;
   posts?: FeedPost[];
   postInvites?: PostInvite[];
+  capsulesByPerson?: Record<string, MediaCapsule[]>;
 };
 
 export type State = ReturnType<typeof createInitialState> & {
@@ -466,6 +534,16 @@ export type State = ReturnType<typeof createInitialState> & {
   applyCloudFeedDelta: (delta: CloudFeedDelta) => void;
   applyCloudMatchEvent: (event: CloudMatchEvent) => void;
   applyCloudPostInviteEvent: (event: CloudPostInviteEvent) => void;
+  applyCloudMediaCapsuleEvent: (event: CloudMediaCapsuleEvent) => void;
+  addMediaCapsule: (
+    personId: string,
+    capsule: Omit<MediaCapsule, "id" | "personId" | "createdAt"> & { id?: string },
+  ) => MediaCapsule;
+  markMediaCapsuleUnlocked: (
+    personId: string,
+    capsuleId: string,
+    opts?: { signedUrl?: string; signedUrlExpiresAt?: number; unlockedAt?: number },
+  ) => void;
   upsertCloudMessage: (personId: string, msg: ChatMsg, markRead?: boolean) => void;
   setStage: (s: Stage) => void;
   setWallet: (w: { name: string; address: string } | null) => void;
@@ -558,6 +636,7 @@ export const useApp = create<State>()(
                 replyPaceByPerson: {},
                 onlineByUserId: {},
                 postInvites: [],
+                capsulesByPerson: {},
                 localChatActivity: { matchId: null, status: "online" },
               },
         ),
@@ -629,8 +708,83 @@ export const useApp = create<State>()(
           posts: payload.posts !== undefined ? payload.posts : s.posts,
           postInvites:
             payload.postInvites !== undefined ? payload.postInvites : s.postInvites,
+          capsulesByPerson:
+            payload.capsulesByPerson !== undefined
+              ? payload.capsulesByPerson
+              : s.capsulesByPerson,
         })),
       setPostsFromCloud: (posts) => set({ posts }),
+      addMediaCapsule: (personId, input) => {
+        const capsule: MediaCapsule = {
+          id: input.id ?? genId("cap"),
+          personId,
+          matchId: input.matchId,
+          ownerIsMe: input.ownerIsMe,
+          mediaType: input.mediaType,
+          storagePath: input.storagePath,
+          caption: input.caption.trim().slice(0, 120),
+          durationSec: input.durationSec,
+          requiredTurns: Math.max(1, Math.min(10, input.requiredTurns)),
+          unlockedAt: input.unlockedAt ?? null,
+          createdAt: Date.now(),
+          localMediaUrl: input.localMediaUrl,
+          signedUrl: input.signedUrl,
+          signedUrlExpiresAt: input.signedUrlExpiresAt,
+        };
+        set((s) => ({
+          capsulesByPerson: {
+            ...s.capsulesByPerson,
+            [personId]: [capsule, ...(s.capsulesByPerson[personId] ?? [])],
+          },
+        }));
+        return capsule;
+      },
+      markMediaCapsuleUnlocked: (personId, capsuleId, opts) =>
+        set((s) => ({
+          capsulesByPerson: {
+            ...s.capsulesByPerson,
+            [personId]: (s.capsulesByPerson[personId] ?? []).map((cap) =>
+              cap.id === capsuleId
+                ? {
+                    ...cap,
+                    unlockedAt: opts?.unlockedAt ?? cap.unlockedAt ?? Date.now(),
+                    signedUrl: opts?.signedUrl ?? cap.signedUrl,
+                    signedUrlExpiresAt: opts?.signedUrlExpiresAt ?? cap.signedUrlExpiresAt,
+                  }
+                : cap,
+            ),
+          },
+        })),
+      applyCloudMediaCapsuleEvent: (event) =>
+        set((s) => {
+          const list = s.capsulesByPerson[event.personId] ?? [];
+          if (event.type === "delete") {
+            return {
+              capsulesByPerson: {
+                ...s.capsulesByPerson,
+                [event.personId]: list.filter((c) => c.id !== event.capsuleId),
+              },
+            };
+          }
+          const idx = list.findIndex((c) => c.id === event.capsule.id);
+          const prev = idx >= 0 ? list[idx] : undefined;
+          const merged: MediaCapsule = {
+            ...event.capsule,
+            // Preserve active ephemeral signedUrl already granted in memory
+            signedUrl: prev?.signedUrl,
+            signedUrlExpiresAt: prev?.signedUrlExpiresAt,
+          };
+          const nextList =
+            idx >= 0
+              ? list.map((c, i) => (i === idx ? merged : c))
+              : [merged, ...list];
+          return {
+            capsulesByPerson: {
+              ...s.capsulesByPerson,
+              [event.personId]: nextList,
+            },
+          };
+        }),
       applyCloudPostInviteEvent: (event) =>
         set((s) => {
           if (event.type === "delete") {
@@ -1497,6 +1651,23 @@ export const useApp = create<State>()(
           postInvites: Array.isArray(persisted.postInvites)
             ? persisted.postInvites
             : currentState.postInvites,
+          capsulesByPerson: (() => {
+            const rawCaps =
+              persisted.capsulesByPerson && typeof persisted.capsulesByPerson === "object"
+                ? persisted.capsulesByPerson
+                : currentState.capsulesByPerson;
+            const sanitized: Record<string, MediaCapsule[]> = {};
+            for (const [pid, items] of Object.entries(rawCaps)) {
+              if (!Array.isArray(items)) continue;
+              sanitized[pid] = items.map((c) => ({
+                ...c,
+                // Strip ephemeral signed URLs on reload so they must be re-minted server-side
+                signedUrl: undefined,
+                signedUrlExpiresAt: undefined,
+              }));
+            }
+            return sanitized;
+          })(),
           dailySwipes: persisted.dailySwipes ?? currentState.dailySwipes,
           bio: typeof persisted.bio === "string" ? persisted.bio : currentState.bio,
           mbti:
