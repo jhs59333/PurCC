@@ -213,4 +213,23 @@ describe("Bidirectional-turn Private Media Capsules (#9)", () => {
       ),
     ).toBe(true);
   });
+
+  it("setCloudSession(null) preserves seeded demo invites/capsules on Demo entry and restores fresh seeds on cloud signout", () => {
+    // Entering Demo mode from initial state calls setCloudSession(null)
+    useApp.getState().setCloudSession(null);
+    expect(useApp.getState().postInvites.some((i) => i.id === "inv_demo_1")).toBe(true);
+    expect(useApp.getState().capsulesByPerson.p0?.some((c) => c.id === "cap_demo_p0")).toBe(true);
+    expect(useApp.getState().capsulesByPerson.p1?.some((c) => c.id === "cap_demo_p1")).toBe(true);
+
+    // Signing into cloud and hydrating cloud data, then signing back out to Demo restores fresh demo seeds
+    useApp.getState().setCloudSession({ id: "cloud-1", email: "c@purcc.app" });
+    useApp.getState().hydrateFromCloud({ postInvites: [], capsulesByPerson: {} });
+    expect(useApp.getState().postInvites).toHaveLength(0);
+    expect(useApp.getState().capsulesByPerson).toEqual({});
+
+    useApp.getState().setCloudSession(null);
+    expect(useApp.getState().authMode).toBe("demo");
+    expect(useApp.getState().postInvites.some((i) => i.id === "inv_demo_1")).toBe(true);
+    expect(useApp.getState().capsulesByPerson.p0?.some((c) => c.id === "cap_demo_p0")).toBe(true);
+  });
 });

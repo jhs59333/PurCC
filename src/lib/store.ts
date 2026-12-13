@@ -624,22 +624,37 @@ export const useApp = create<State>()(
     (set, get) => ({
       ...createInitialState(),
       setCloudSession: (user) =>
-        set(
-          user
-            ? { authMode: "supabase", cloudUserId: user.id, cloudEmail: user.email }
-            : {
-                authMode: "demo",
-                cloudUserId: null,
-                cloudEmail: null,
-                cloudPeople: [],
-                matchIdByPerson: {},
-                replyPaceByPerson: {},
-                onlineByUserId: {},
-                postInvites: [],
-                capsulesByPerson: {},
-                localChatActivity: { matchId: null, status: "online" },
-              },
-        ),
+        set((s) => {
+          if (user) {
+            return { authMode: "supabase", cloudUserId: user.id, cloudEmail: user.email };
+          }
+          const wasCloud = s.authMode === "supabase" || Boolean(s.cloudUserId);
+          if (wasCloud) {
+            const freshDemo = createInitialDemoData();
+            return {
+              authMode: "demo",
+              cloudUserId: null,
+              cloudEmail: null,
+              cloudPeople: [],
+              matchIdByPerson: {},
+              replyPaceByPerson: {},
+              onlineByUserId: {},
+              postInvites: freshDemo.postInvites,
+              capsulesByPerson: freshDemo.capsulesByPerson,
+              localChatActivity: { matchId: null, status: "online" },
+            };
+          }
+          return {
+            authMode: "demo",
+            cloudUserId: null,
+            cloudEmail: null,
+            cloudPeople: [],
+            matchIdByPerson: {},
+            replyPaceByPerson: {},
+            onlineByUserId: {},
+            localChatActivity: { matchId: null, status: "online" },
+          };
+        }),
       setCloudPeople: (cloudPeople) => set({ cloudPeople }),
       mergeCloudProfile: (person) =>
         set((s) => {
