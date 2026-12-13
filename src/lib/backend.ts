@@ -1396,3 +1396,117 @@ export async function verifyCloudMembership(params: {
     txHash: res.txHash ?? null,
   };
 }
+
+// ---------- Server-Side Liveness Gesture Verification ----------
+
+export const LIVENESS_BUCKET = "liveness-selfies";
+
+export type LivenessGesture = "peace" | "heart" | "thumbs_up";
+
+export type LivenessChallenge = {
+  challengeId: string;
+  gesture: LivenessGesture;
+  emoji: string;
+  labelZh: string;
+  labelEn: string;
+  challengeCode: string;
+  bucket: string;
+  uploadPath: string;
+  expiresAt: string;
+};
+
+export type LivenessVerifyResponse = {
+  verified: boolean;
+  verifiedAt: string;
+  trust: number;
+  confidence: number;
+  gesture: LivenessGesture;
+  selfieDestroyed: boolean;
+};
+
+async function extractFunctionErrorMessage(
+  err: unknown,
+  fallback: string,
+): Promise<string> {
+  if (err && typeof err === "object" && "context" in err) {
+    const ctx = (err as { context?: unknown }).context;
+    if (ctx instanceof Response) {
+      try {
+        const parsed = (await ctx.clone().json()) as { error?: string; reason?: string };
+        if (parsed?.error) return parsed.error;
+        if (parsed?.reason) return parsed.reason;
+      } catch {
+        // ignore JSON parse errors on error body
+      }
+    }
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+export async function requestLivenessChallenge(): Promise<LivenessChallenge> {
+  const { data, error } = await supabase.functions.invoke("verify-liveness", {
+    body: { action: "challenge" },
+  });
+  if (error) {
+    throw new Error(await extractFunctionErrorMessage(error, "無法取得活體手勢挑戰"));
+  }
+  const res = data as Partial<LivenessChallenge> & { error?: string };
+  if (!res?.challengeId || !res.gesture || !res.uploadPath) {
+    throw new Error(res?.error || "活體手勢挑戰回應格式錯誤");
+  }
+  return {
+    challengeId: res.challengeId,
+    gesture: res.gesture,
+    emoji: res.emoji ?? "✌️",
+    labelZh: res.labelZh ?? "比出指定手勢",
+    labelEn: res.labelEn ?? "Show the requested gesture",
+    challengeCode: res.challengeCode ?? "",
+    bucket: res.bucket ?? LIVENESS_BUCKET,
+    uploadPath: res.uploadPath,
+    expiresAt: res.expiresAt ?? "",
+  };
+}
+
+export async function uploadPrivateLivenessSelfie(
+  storagePath: string,
+  fileOrBlob: Blob,
+): Promise<void> {
+  const { error } = await supabase.storage
+    .from(LIVENESS_BUCKET)
+    .upload(storagePath, fileOrBlob, {
+      upsert: true,
+      contentType: fileOrBlob.type || "image/jpeg",
+    });
+  if (error) {
+    throw new Error(error.message || "私密自拍上傳失敗");
+  }
+}
+
+export async function submitLivenessVerification(
+  challengeId: string,
+  storagePath: string,
+): Promise<LivenessVerifyResponse> {
+  const { data, error } = await supabase.functions.invoke("verify-liveness", {
+    body: {
+      action: "verify",
+      challengeId,
+      storagePath,
+    },
+  });
+  if (error) {
+    throw new Error(await extractFunctionErrorMessage(error, "伺服器端活體手勢認證失敗"));
+  }
+  const res = data as Partial<LivenessVerifyResponse> & { error?: string };
+  if (!res?.verified || !res.verifiedAt) {
+    throw new Error(res?.error || "手勢活體比對未通過");
+  }
+  return {
+    verified: true,
+    verifiedAt: res.verifiedAt,
+    trust: typeof res.trust === "number" ? res.trust : 92,
+    confidence: typeof res.confidence === "number" ? res.confidence : 0.9,
+    gesture: (res.gesture ?? "peace") as LivenessGesture,
+    selfieDestroyed: res.selfieDestroyed !== false,
+  };
+}

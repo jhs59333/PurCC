@@ -411,6 +411,7 @@ function createInitialState() {
     photoUrls: [] as string[],
     verified: false,
     verifiedAt: null as number | null,
+    trust: ME.trust,
     privacy: { ...DEFAULT_PRIVACY },
     plan: "Free" as PlanTier,
     planExpiresAt: null as number | null,
@@ -435,6 +436,7 @@ export type CloudHydratePayload = {
   photoUrls?: string[];
   verified?: boolean;
   verifiedAt?: number | null;
+  trust?: number;
   walletAddress?: string | null;
   plan?: PlanTier;
   planExpiresAt?: number | null;
@@ -476,7 +478,10 @@ export type State = ReturnType<typeof createInitialState> & {
   setAvatarDataUrl: (url: string | null) => void;
   addPhotoUrl: (url: string) => void;
   removePhotoUrl: (index: number) => void;
-  setVerified: (v: boolean) => void;
+  setVerified: (
+    v: boolean,
+    opts?: { verifiedAt?: number | null; trust?: number },
+  ) => void;
   toggleBlock: (id: string) => void;
   updatePrivacy: (patch: Partial<PrivacySettings>) => void;
   setPlan: (plan: PlanTier, expiresAt?: number | null) => void;
@@ -598,6 +603,7 @@ export const useApp = create<State>()(
           verified: payload.verified !== undefined ? payload.verified : s.verified,
           verifiedAt:
             payload.verifiedAt !== undefined ? payload.verifiedAt : s.verifiedAt,
+          trust: typeof payload.trust === "number" ? payload.trust : s.trust,
           wallet:
             payload.walletAddress !== undefined
               ? payload.walletAddress
@@ -898,8 +904,22 @@ export const useApp = create<State>()(
           const next = s.photoUrls.filter((_, i) => i !== index);
           return { photoUrls: next, photos: next.length };
         }),
-      setVerified: (verified) =>
-        set({ verified, verifiedAt: verified ? Date.now() : null }),
+      setVerified: (verified, opts) =>
+        set((s) => ({
+          verified,
+          verifiedAt:
+            opts?.verifiedAt !== undefined
+              ? opts.verifiedAt
+              : verified
+                ? Date.now()
+                : null,
+          trust:
+            opts?.trust !== undefined
+              ? opts.trust
+              : verified && !s.verified
+                ? Math.min(99, s.trust + 7)
+                : s.trust,
+        })),
       toggleBlock: (id) => {
         const cur = get().blocked;
         set({
@@ -1487,6 +1507,7 @@ export const useApp = create<State>()(
             typeof persisted.city === "string" && persisted.city.trim()
               ? persisted.city
               : currentState.city,
+          trust: typeof persisted.trust === "number" ? persisted.trust : currentState.trust,
           plan: persisted.plan ?? currentState.plan,
         };
       },

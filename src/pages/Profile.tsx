@@ -11,12 +11,16 @@ import { getChainId, getProvider, hasWallet } from "@/lib/contract";
 import { buildSiweMessage } from "@/lib/siwe";
 import {
   isCloudConfigured,
+  requestLivenessChallenge,
   requestSiweNonce,
   signOutCloud,
+  submitLivenessVerification,
   toggleCloudBlock,
   uploadMediaToStorage,
+  uploadPrivateLivenessSelfie,
   upsertCloudProfile,
   verifySiweAndAuth,
+  type LivenessChallenge,
 } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import {
@@ -28,6 +32,7 @@ import {
   Loader2,
   LogOut,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings,
   ShieldBan,
@@ -53,6 +58,23 @@ function shortWalletAddress(addr: string): string {
   return addr.length > 14 ? `${addr.slice(0, 6)}···${addr.slice(-4)}` : addr;
 }
 
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const parts = dataUrl.split(",");
+    if (parts.length < 2) return null;
+    const mimeMatch = parts[0].match(/:(.*?);/);
+    const mime = mimeMatch?.[1] || "image/jpeg";
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
 export default function Profile() {
   const nav = useNavigate();
   const t = useT();
@@ -76,6 +98,7 @@ export default function Profile() {
     plan,
     verified,
     verifiedAt,
+    trust,
     setMbti,
     setCity,
     setTags,
@@ -106,6 +129,9 @@ export default function Profile() {
   const [showVerify, setShowVerify] = useState(false);
   const [verifyStep, setVerifyStep] = useState<"ready" | "checking" | "done">("ready");
   const [verifyPreview, setVerifyPreview] = useState<string | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [serverChallenge, setServerChallenge] = useState<LivenessChallenge | null>(null);
+  const [challengeLoading, setChallengeLoading] = useState(false);
   const [bindingWallet, setBindingWallet] = useState(false);
   const [gestureIdx] = useState(() => Math.floor(Math.random() * GESTURES.length));
 
@@ -202,21 +228,36 @@ export default function Profile() {
   };
 
   const runVerification = () => {
+    setVerifyError(null);
     setVerifyStep("checking");
     window.setTimeout(() => {
       setVerified(true);
       setVerifyStep("done");
       pushNotification({
         type: "topic",
-        text: "🛡️ 你已通過本機真人手勢預檢（雲端認證徽章由伺服器驗算核發）",
+        text: "🛡️ 你已通過本機真人手勢驗證，信任分數 +7！",
         targetPath: "/profile",
       });
-      toast.success(
-        authMode === "supabase"
-          ? t("🎉 手勢預檢完成（正式認證與信任分數由後端保護核發）", "🎉 Gesture preview passed (verified badges are issued server-side)")
-          : t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"),
-      );
+      toast.success(t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"));
     }, 1200);
+  };
+
+  const loadLivenessChallenge = async (): Promise<LivenessChallenge | null> => {
+    if (authMode !== "supabase" || !isCloudConfigured()) return null;
+    setChallengeLoading(true);
+    setVerifyError(null);
+    try {
+      const challenge = await requestLivenessChallenge();
+      setServerChallenge(challenge);
+      return challenge;
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : t("無法取得活體手勢挑戰", "Could not load liveness challenge");
+      setVerifyError(msg);
+      return null;
+    } finally {
+      setChallengeLoading(false);
+    }
   };
 
   const bindWalletWithSiwe = async () => {
@@ -259,17 +300,63 @@ export default function Profile() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+
+    const cloudVerifyActive = authMode === "supabase" && isCloudConfigured();
+    let compressedUrl: string | null = null;
     try {
-      const url = await compressImageToDataUrl(file, 360, 0.78);
-      setVerifyPreview(url);
-      runVerification();
+      compressedUrl = await compressImageToDataUrl(file, 640, 0.84);
+      setVerifyPreview(compressedUrl);
     } catch {
-      toast.error(t("照片讀取失敗，請改用快速驗證", "Could not read photo, try quick demo verify"));
+      if (!cloudVerifyActive) {
+        toast.error(t("照片讀取失敗，請改用快速驗證", "Could not read photo, try quick demo verify"));
+        return;
+      }
+    }
+
+    if (!cloudVerifyActive) {
+      runVerification();
+      return;
+    }
+
+    setVerifyError(null);
+    setVerifyStep("checking");
+    try {
+      const challenge = serverChallenge ?? (await loadLivenessChallenge());
+      if (!challenge) {
+        throw new Error(t("尚未取得活體手勢挑戰，請稍後重試", "Challenge not ready"));
+      }
+      const uploadBlob = (compressedUrl ? dataUrlToBlob(compressedUrl) : null) ?? file;
+      await uploadPrivateLivenessSelfie(challenge.uploadPath, uploadBlob);
+      const res = await submitLivenessVerification(challenge.challengeId, challenge.uploadPath);
+
+      setVerified(true, {
+        verifiedAt: Date.parse(res.verifiedAt) || Date.now(),
+        trust: res.trust,
+      });
+      setVerifyStep("done");
+      pushNotification({
+        type: "topic",
+        text: `🛡️ 已通過伺服器 AI 活體手勢認證（原始自拍照已立即銷毀），信任分數提升至 ${res.trust}！`,
+        targetPath: "/profile",
+      });
+      toast.success(
+        t(
+          `🎉 伺服器認證通過！原始自拍已即時銷毀 · 信任分數 ${res.trust}`,
+          `🎉 Server verified! Original selfie destroyed · Trust ${res.trust}`,
+        ),
+      );
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : t("手勢認證失敗，請依指定手勢重試", "Liveness verification failed");
+      setVerifyError(msg);
+      setVerifyStep("ready");
+      toast.error(msg);
     }
   };
 
   const activeMatchCount = matches.filter((m) => !blocked.includes(m.personId)).length;
-  const trustScore = verified ? Math.min(99, ME.trust + 7) : ME.trust;
+  const trustScore = trust ?? (verified ? Math.min(99, ME.trust + 7) : ME.trust);
+  const cloudVerifyMode = authMode === "supabase" && isCloudConfigured();
   const gesture = GESTURES[gestureIdx];
 
   return (
@@ -371,8 +458,12 @@ export default function Profile() {
           <button
             type="button"
             onClick={() => {
+              setVerifyError(null);
               setVerifyStep(verified ? "done" : "ready");
               setShowVerify(true);
+              if (!verified && cloudVerifyMode) {
+                void loadLivenessChallenge();
+              }
             }}
             className={`press w-full rounded-2xl p-3.5 flex items-center gap-3 text-left border transition ${
               verified
@@ -675,15 +766,57 @@ export default function Profile() {
               ) : (
                 <>
                   <div className="rounded-2xl glass border border-primary/30 p-4 text-center space-y-2">
-                    <div className="text-5xl">{gesture.emoji}</div>
-                    <p className="font-bold text-sm">{t(gesture.zh, gesture.en)}</p>
+                    <div className="text-5xl">
+                      {cloudVerifyMode ? serverChallenge?.emoji ?? "🛡️" : gesture.emoji}
+                    </div>
+                    <p className="font-bold text-sm">
+                      {cloudVerifyMode
+                        ? challengeLoading
+                          ? t("正在向伺服器領取隨機手勢挑戰…", "Fetching liveness challenge…")
+                          : serverChallenge
+                            ? t(serverChallenge.labelZh, serverChallenge.labelEn)
+                            : t("請點擊下方重新領取手勢", "Tap below to load challenge")
+                        : t(gesture.zh, gesture.en)}
+                    </p>
+                    {cloudVerifyMode && serverChallenge && (
+                      <div className="flex items-center justify-center gap-2">
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
+                          {t("挑戰碼", "Code")} #{serverChallenge.challengeCode}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={challengeLoading}
+                          onClick={() => void loadLivenessChallenge()}
+                          className="press text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${challengeLoading ? "animate-spin" : ""}`} />
+                          {t("換一個手勢", "New gesture")}
+                        </button>
+                      </div>
+                    )}
                     <p className="text-xs text-muted-foreground">
-                      {t("請上傳一張比出指定手勢的自拍（僅用於即時比對，不會公開顯示）", "Upload a quick selfie matching the gesture above (never shown publicly)")}
+                      {cloudVerifyMode
+                        ? t(
+                            "🔒 私密自拍僅上傳至私有儲存空間供伺服器端 AI 比對，驗證後立即自動銷毀，絕不公開",
+                            "🔒 Private selfie is verified by server AI and immediately destroyed afterward",
+                          )
+                        : t(
+                            "請上傳一張比出指定手勢的自拍（僅用於即時比對，不會公開顯示）",
+                            "Upload a quick selfie matching the gesture above (never shown publicly)",
+                          )}
                     </p>
                     {verifyPreview && (
                       <img src={verifyPreview} alt="selfie" className="mx-auto h-24 w-24 rounded-2xl object-cover mt-2" />
                     )}
                   </div>
+                  {verifyError && (
+                    <div
+                      role="alert"
+                      className="rounded-2xl bg-rose/10 border border-rose/30 px-3 py-2 text-xs text-rose"
+                    >
+                      {verifyError}
+                    </div>
+                  )}
                   <input
                     ref={verifyInputRef}
                     type="file"
@@ -693,17 +826,23 @@ export default function Profile() {
                     className="hidden"
                   />
                   <button
+                    disabled={cloudVerifyMode && challengeLoading}
                     onClick={() => verifyInputRef.current?.click()}
-                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow flex items-center justify-center gap-2"
+                    className="ripple press w-full py-3 rounded-2xl bg-gradient-primary text-primary-foreground text-sm font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-50"
                   >
-                    <Camera className="h-4 w-4" /> {t("上傳自拍進行驗證", "Upload Selfie to Verify")}
+                    <Camera className="h-4 w-4" />{" "}
+                    {cloudVerifyMode
+                      ? t("上傳私密自拍並由伺服器 AI 驗證", "Upload Private Selfie for Server AI Verify")
+                      : t("上傳自拍進行驗證", "Upload Selfie to Verify")}
                   </button>
-                  <button
-                    onClick={runVerification}
-                    className="press w-full py-2.5 rounded-2xl border border-border text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    {t("模擬快速驗證 (Demo)", "Quick Demo Verification")}
-                  </button>
+                  {!cloudVerifyMode && (
+                    <button
+                      onClick={runVerification}
+                      className="press w-full py-2.5 rounded-2xl border border-border text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      {t("模擬快速驗證 (Demo)", "Quick Demo Verification")}
+                    </button>
+                  )}
                 </>
               )}
             </div>

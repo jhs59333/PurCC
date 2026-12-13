@@ -48,6 +48,62 @@ export type Database = {
           },
         ]
       }
+      liveness_challenges: {
+        Row: {
+          challenge_code: string
+          confidence: number | null
+          created_at: string
+          expires_at: string
+          failure_reason: string | null
+          gesture: string
+          id: string
+          provider: string | null
+          selfie_deleted_at: string | null
+          status: string
+          storage_path: string | null
+          user_id: string
+          verified_at: string | null
+        }
+        Insert: {
+          challenge_code: string
+          confidence?: number | null
+          created_at?: string
+          expires_at: string
+          failure_reason?: string | null
+          gesture: string
+          id?: string
+          provider?: string | null
+          selfie_deleted_at?: string | null
+          status?: string
+          storage_path?: string | null
+          user_id: string
+          verified_at?: string | null
+        }
+        Update: {
+          challenge_code?: string
+          confidence?: number | null
+          created_at?: string
+          expires_at?: string
+          failure_reason?: string | null
+          gesture?: string
+          id?: string
+          provider?: string | null
+          selfie_deleted_at?: string | null
+          status?: string
+          storage_path?: string | null
+          user_id?: string
+          verified_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "liveness_challenges_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       matches: {
         Row: {
           blind_messages_count: number

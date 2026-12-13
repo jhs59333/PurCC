@@ -57,6 +57,7 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Smile,
   Sparkles,
   User,
@@ -85,6 +86,7 @@ export default function Chat() {
     tags: myTags,
     privacy,
     plan,
+    verified,
     soulProfile,
     posts,
     onlineByUserId,
@@ -766,6 +768,8 @@ export default function Chat() {
   const isPartnerRecording =
     partnerInThisRoom && partnerPresence?.status === "recording";
 
+  const isMutualVerified = Boolean(verified && person.verified && !blindLocked);
+
   return (
     <PhoneShell>
       <div className="relative h-full flex flex-col">
@@ -893,6 +897,48 @@ export default function Chat() {
             style={{ width: `${progressPct}%` }}
           />
         </div>
+
+        {/* 雙認證安心標 / 認證引導 */}
+        {isMutualVerified ? (
+          <div className="px-3 pt-2 animate-slide-down">
+            <div
+              data-testid="mutual-verified-badge"
+              className="rounded-2xl glass border border-sky-400/35 bg-sky-400/10 px-3 py-1.5 flex items-center gap-2 text-[11px] text-sky-200"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="font-semibold">
+                {t("雙認證安心標", "Mutual Verified")}
+              </span>
+              <span className="text-sky-200/80 truncate">
+                {t(
+                  "雙方皆已通過真人活體手勢認證 · 安心開聊",
+                  "Both passed live gesture verification",
+                )}
+              </span>
+            </div>
+          </div>
+        ) : (
+          !blindLocked &&
+          person.verified &&
+          !verified && (
+            <div className="px-3 pt-2">
+              <Link
+                to="/profile"
+                data-testid="verify-nudge-badge"
+                className="press rounded-2xl glass border border-border/80 px-3 py-1.5 flex items-center gap-2 text-[11px] text-muted-foreground hover:border-sky-400/40 hover:text-foreground transition"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                <span className="truncate flex-1">
+                  {t(
+                    "對方已通過真人認證 · 完成你的驗證解鎖「雙認證安心標」",
+                    "Partner is verified · Complete yours to unlock Mutual Verified",
+                  )}
+                </span>
+                <span className="text-sky-400 shrink-0">→</span>
+              </Link>
+            </div>
+          )
+        )}
 
         {/* Blind Date 5 句漸進解鎖條 */}
         {blindLocked && (
