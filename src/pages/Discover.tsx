@@ -138,6 +138,7 @@ export default function Discover() {
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [filterTag, setFilterTag] = useState<string | null>(null);
   const [filterMbti, setFilterMbti] = useState<string | null>(null);
+  const [photoIdx, setPhotoIdx] = useState(0);
 
   const startRef = useRef({ x: 0, y: 0 });
   const boostTimerRef = useRef<number | null>(null);
@@ -259,6 +260,17 @@ export default function Discover() {
   const top = topItem?.person;
   const topBreakdown = topItem?.breakdown;
   const next2 = stack.slice(1, 3);
+  const topPhotos = useMemo(() => {
+    if (!top) return [];
+    return top.photos && top.photos.length > 0 ? top.photos : [top.photo];
+  }, [top]);
+  const safePhotoIdx = topPhotos.length ? Math.min(photoIdx, topPhotos.length - 1) : 0;
+  const activePhoto = topPhotos[safePhotoIdx] ?? top?.photo;
+  const activeCaption = top?.photoCaptions?.[safePhotoIdx];
+
+  useEffect(() => {
+    setPhotoIdx(0);
+  }, [top?.id]);
   const topOnline =
     !!top &&
     mode !== "blind" &&
@@ -345,8 +357,20 @@ export default function Discover() {
     const dy = e.clientY - startRef.current.y;
     setDrag({ x: dx, y: dy, dragging: true });
   };
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!drag.dragging) return;
+    const movedDist = Math.hypot(drag.x, drag.y);
+    if (movedDist < 8 && !flying && mode !== "blind" && topPhotos.length > 1) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.7;
+      setDrag({ x: 0, y: 0, dragging: false });
+      if (relX < 0.35) {
+        setPhotoIdx((cur) => (cur - 1 + topPhotos.length) % topPhotos.length);
+      } else {
+        setPhotoIdx((cur) => (cur + 1) % topPhotos.length);
+      }
+      return;
+    }
     if (drag.y < -90 && Math.abs(drag.x) < 80) handleAction("super");
     else if (Math.abs(drag.x) > SWIPE_THRESHOLD) handleAction(drag.x > 0 ? "like" : "pass");
     else setDrag({ x: 0, y: 0, dragging: false });
@@ -543,15 +567,23 @@ export default function Discover() {
             next2.map((p, i) => (
               <div
                 key={p.id + i}
-                className="absolute inset-0 rounded-3xl glass shadow-card"
+                className="absolute inset-0 rounded-3xl overflow-hidden glass shadow-card"
                 style={{
                   transform: `translateY(${(i + 1) * 10 - eased * (i === 0 ? 8 : 4)}px) scale(${1 - (i + 1) * 0.05 + eased * (i === 0 ? 0.04 : 0.02)}) rotateX(${4 - eased * 3}deg)`,
-                  opacity: 0.55 - i * 0.18 + eased * 0.2,
+                  opacity: 0.78 - i * 0.22 + eased * 0.16,
                   transition: drag.dragging ? "none" : "transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .35s",
                   transformOrigin: "center bottom",
                   zIndex: 1,
                 }}
-              />
+              >
+                <img
+                  src={p.photo}
+                  alt=""
+                  aria-hidden="true"
+                  className={`w-full h-full object-cover ${mode === "blind" ? "blur-2xl scale-110 opacity-45" : "brightness-75"}`}
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/15" />
+              </div>
             ))}
 
           {mode === "quiz" ? (
@@ -622,15 +654,41 @@ export default function Discover() {
                     }}
                   >
                     <img
-                      src={top.photo}
+                      src={activePhoto}
                       alt={`${tx(top.name)}${tx("的照片")}`}
                       width={768}
                       height={1024}
                       loading="lazy"
                       draggable={false}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover transition-opacity duration-300"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/10" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/15" />
+                  </div>
+                )}
+
+                {/* 頂部故事進度條 */}
+                {mode !== "blind" && topPhotos.length > 1 && (
+                  <div
+                    data-testid="discover-story-bar"
+                    className="absolute top-2.5 inset-x-4 z-20 flex gap-1.5 pointer-events-none"
+                  >
+                    {topPhotos.map((_, idx) => (
+                      <span
+                        key={idx}
+                        data-active={idx === safePhotoIdx ? "true" : "false"}
+                        className="h-1 flex-1 rounded-full bg-white/25 overflow-hidden backdrop-blur-sm"
+                      >
+                        <span
+                          className={`block h-full rounded-full transition-all duration-300 ${
+                            idx === safePhotoIdx
+                              ? "w-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)]"
+                              : idx < safePhotoIdx
+                                ? "w-full bg-white/75"
+                                : "w-0"
+                          }`}
+                        />
+                      </span>
+                    ))}
                   </div>
                 )}
 
@@ -669,7 +727,12 @@ export default function Discover() {
                 </div>
 
                 {/* 左上角徽章 */}
-                <div className="absolute top-4 left-4 flex flex-col gap-1.5">
+                <div className="absolute top-5 left-4 flex flex-col gap-1.5 z-10">
+                  {mode !== "blind" && activeCaption && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full bg-black/50 text-white/95 backdrop-blur border border-white/15">
+                      📸 {activeCaption}
+                    </span>
+                  )}
                   {mode === "passport" && (
                     <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/55 text-white backdrop-blur border border-white/15">
                       <MapPin className="h-3 w-3 text-primary-glow" /> {tx(top.city)}
@@ -709,7 +772,7 @@ export default function Discover() {
                 </div>
 
                 {/* Vibe 分數 + 檔案詳情鈕 */}
-                <div className="absolute top-4 right-4 flex items-center gap-2">
+                <div className="absolute top-5 right-4 flex items-center gap-2 z-10">
                   {mode !== "blind" && (
                     <button
                       type="button"
@@ -730,30 +793,82 @@ export default function Discover() {
                 </div>
 
                 {/* 內容 */}
-                <div className="absolute inset-x-0 bottom-0 p-5 text-white space-y-3">
-                  <div className="flex items-end gap-2">
-                    <h2 className="text-3xl font-black flex items-center gap-1.5">
-                      <span>{mode === "blind" ? tx("神秘人") : tx(top.name)}</span>
-                      {mode !== "blind" && top.verified && (
-                        <BadgeCheck className="h-5 w-5 text-sky-400 shrink-0" />
+                <div className="absolute inset-x-0 bottom-0 p-5 text-white space-y-2.5 z-10">
+                  <div>
+                    <div className="flex items-end gap-2">
+                      <h2 className="text-3xl font-black flex items-center gap-1.5">
+                        <span>{mode === "blind" ? tx("神秘人") : tx(top.name)}</span>
+                        {mode !== "blind" && top.verified && (
+                          <BadgeCheck className="h-5 w-5 text-sky-400 shrink-0" />
+                        )}
+                      </h2>
+                      <span className="text-xl mb-0.5">{top.age}</span>
+                      {mode !== "blind" && (
+                        <span className="text-xs text-white/80 mb-1 flex items-center gap-0.5">
+                          <MapPin className="h-3 w-3" /> {tx(top.city)}
+                          {top.distanceKm ? ` · ${top.distanceKm} km` : ""}
+                        </span>
                       )}
-                    </h2>
-                    <span className="text-xl mb-0.5">{top.age}</span>
-                    {mode !== "blind" && (
-                      <span className="text-xs text-white/75 mb-1 flex items-center gap-0.5">
-                        <MapPin className="h-3 w-3" /> {tx(top.city)}
+                      <span className="ml-auto text-xs px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur font-medium">
+                        {top.mbti}
                       </span>
-                    )}
-                    <span className="ml-auto text-xs px-2 py-0.5 rounded-full bg-white/20 backdrop-blur">{top.mbti}</span>
-                  </div>
-                  <p className="text-sm text-white/90">
-                    {mode === "blind" ? tx("傳 5 則訊息後解鎖真實樣貌") : tx(top.bio)}
-                  </p>
-                  {mode !== "blind" && (
-                    <div className="rounded-xl bg-white/15 backdrop-blur p-3">
-                      <p className="text-[11px] text-white/70">{tx(top.prompt.q)}</p>
-                      <p className="text-sm font-medium mt-0.5">「{tx(top.prompt.a)}」</p>
                     </div>
+                    {mode !== "blind" && top.role && (
+                      <p className="text-xs text-white/75 mt-0.5">{top.role}</p>
+                    )}
+                  </div>
+
+                  {mode === "blind" ? (
+                    <p className="text-sm text-white/90">{tx("傳 5 則訊息後解鎖真實樣貌")}</p>
+                  ) : safePhotoIdx === 1 ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {top.zodiac && (
+                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur">
+                            ✨ {top.zodiac}
+                          </span>
+                        )}
+                        {top.lookingFor && (
+                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-primary/45 backdrop-blur">
+                            💜 {top.lookingFor}
+                          </span>
+                        )}
+                        {top.replyRate && (
+                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/35 backdrop-blur">
+                            💬 回覆率 {top.replyRate}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="rounded-xl bg-white/15 backdrop-blur-md border border-white/10 p-3">
+                        <p className="text-[11px] text-white/70">{tx((top.secondPrompt ?? top.prompt).q)}</p>
+                        <p className="text-sm font-medium mt-0.5">「{tx((top.secondPrompt ?? top.prompt).a)}」</p>
+                      </div>
+                    </div>
+                  ) : safePhotoIdx === 2 && topBreakdown ? (
+                    <div className="rounded-xl bg-black/45 backdrop-blur-md border border-white/15 p-3 space-y-1.5">
+                      <p className="text-[11px] font-semibold text-primary-glow flex items-center gap-1">
+                        <Sparkles className="h-3 w-3" /> {t("Vibe 共鳴速覽", "Vibe Resonance Preview")}
+                      </p>
+                      {topBreakdown.dimensions.slice(0, 3).map((d) => (
+                        <div key={d.key} className="space-y-0.5">
+                          <div className="flex justify-between text-[10px] text-white/80">
+                            <span>{lang === "en" ? d.labelEn : d.labelZh}</span>
+                            <span className="font-mono text-primary-glow">{d.value}%</span>
+                          </div>
+                          <div className="h-1 rounded-full bg-white/15 overflow-hidden">
+                            <div className="h-full bg-gradient-primary" style={{ width: `${d.value}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-sm text-white/90 line-clamp-2">{tx(top.bio)}</p>
+                      <div className="rounded-xl bg-white/15 backdrop-blur-md border border-white/10 p-3">
+                        <p className="text-[11px] text-white/70">{tx(top.prompt.q)}</p>
+                        <p className="text-sm font-medium mt-0.5">「{tx(top.prompt.a)}」</p>
+                      </div>
+                    </>
                   )}
                   <div className="flex flex-wrap gap-1.5">
                     {top.tags.slice(0, 4).map((tag) => (
@@ -1151,10 +1266,22 @@ function MatchModal({
             ? t("盲聊配對成功！傳 5 則訊息解鎖真實樣貌", "Matched in Blind Date! Send 5 messages to reveal")
             : `${tx("你和")} ${tx(person.name)} ${tx("互相喜歡了")}`}
         </p>
-        <div className="mt-3 flex justify-center gap-3 text-3xl">
-          <span>{isBlind ? "🎭" : person.avatar}</span>
-          <span className="self-center text-primary">💞</span>
-          <span>🫶</span>
+        <div className="mt-3 flex items-center justify-center gap-3">
+          <div className={`h-16 w-16 rounded-2xl overflow-hidden border-2 border-primary/50 shadow-soft ${isBlind ? "bg-primary/20 grid place-items-center text-2xl" : ""}`}>
+            {isBlind ? (
+              <span>🎭</span>
+            ) : (
+              <img src={person.photo} alt={person.name} className="w-full h-full object-cover" />
+            )}
+          </div>
+          <span className="text-2xl text-primary animate-heart-beat">💞</span>
+          <div className="h-16 w-16 rounded-2xl overflow-hidden border-2 border-accent/50 bg-gradient-warm grid place-items-center text-xl font-bold text-white shadow-soft">
+            {useApp.getState().avatarDataUrl ? (
+              <img src={useApp.getState().avatarDataUrl!} alt="Me" className="w-full h-full object-cover" />
+            ) : (
+              <span>{(useApp.getState().nickname || "我").slice(0, 1)}</span>
+            )}
+          </div>
         </div>
         <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
           {isBlind ? (

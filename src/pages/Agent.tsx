@@ -19,8 +19,10 @@ import { useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
+import { PurccLogo } from "@/components/PurccLogo";
 import { toast } from "sonner";
 import {
+  BadgeCheck,
   Bot,
   Check,
   ChevronDown,
@@ -42,6 +44,7 @@ export default function Agent() {
     authMode,
     cloudUserId,
     cloudPeople,
+    avatarDataUrl,
     nickname,
     mbti,
     city,
@@ -282,13 +285,22 @@ export default function Agent() {
             } animate-slide-up`}
           >
             <div className="flex items-center gap-3">
-              <div className="text-3xl animate-float-up">🤖</div>
+              <div className="relative h-12 w-12 shrink-0 grid place-items-center">
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-2xl bg-[conic-gradient(from_0deg,#a78bfa,#e879f9,#fb7185,#a78bfa)] opacity-85"
+                  style={{ animation: agentEnabled ? "orbSpin 6s linear infinite" : "none" }}
+                />
+                <span className="relative h-10 w-10 rounded-[14px] bg-card grid place-items-center border border-white/15">
+                  <PurccLogo size={26} />
+                </span>
+              </div>
               <div className="flex-1">
                 <p className="font-bold flex items-center gap-1.5">
                   DELULU Agent <Sparkles className="h-3.5 w-3.5 text-primary" />
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {t("自動配對 / 模擬試聊 / 破冰問候", "Smart matching / Vibe Check / Icebreakers")}
+                  {t("AI 雙向同頻推薦 · 雙分身試聊 · 主動破冰", "Smart matching / Vibe Check / Icebreakers")}
                 </p>
               </div>
               <button
@@ -327,14 +339,37 @@ export default function Agent() {
             </button>
           </div>
 
-          {/* 執行日誌 */}
+          {/* AI 即時演算管線進度 */}
           {logs.length > 0 && (
-            <div className="rounded-2xl bg-black/40 border border-border p-3 font-mono text-[11px] space-y-1 max-h-40 overflow-y-auto">
-              {logs.map((l, i) => (
-                <p key={i} className="text-success animate-slide-right">
-                  {l}
-                </p>
-              ))}
+            <div className="rounded-3xl glass border border-primary/25 p-4 space-y-2 animate-slide-up">
+              <div className="flex items-center justify-between text-xs mb-1">
+                <span className="font-semibold text-primary-glow flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {running ? t("AI 同頻引擎運算中", "Vibe Engine Running") : t("AI 同頻運算完成", "Vibe Scan Complete")}
+                </span>
+                <span className="text-[10px] text-muted-foreground font-mono">{logs.length}/5</span>
+              </div>
+              <div className="space-y-1.5">
+                {logs.map((l, i) => {
+                  const cleanText = l.replace(/^\[[^\]]+\]\s*/, "");
+                  const isCurrent = running && i === logs.length - 1;
+                  return (
+                    <div
+                      key={i}
+                      className="flex items-center gap-2 rounded-xl bg-white/[0.04] border border-white/5 px-3 py-1.5 text-[11px] animate-slide-right"
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full grid place-items-center shrink-0 ${
+                          isCurrent ? "bg-primary/25 text-primary-glow" : "bg-success/20 text-success"
+                        }`}
+                      >
+                        {isCurrent ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Check className="h-2.5 w-2.5" />}
+                      </span>
+                      <span className="text-foreground/90 leading-snug">{cleanText}</span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -418,11 +453,12 @@ export default function Agent() {
                         className="h-12 w-12 rounded-full object-cover border border-primary/30"
                       />
                       <div className="flex-1 text-left min-w-0">
-                        <p className="font-medium text-sm truncate">
-                          {tx(p.name)} · {p.age} · {tx(p.city)}
+                        <p className="font-medium text-sm truncate flex items-center gap-1">
+                          <span className="truncate">{tx(p.name)} · {p.age} · {tx(p.city)}</span>
+                          {p.verified && <BadgeCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />}
                         </p>
                         <p className="text-[11px] text-muted-foreground truncate">
-                          {p.mbti} · {p.tags.slice(0, 2).map(tx).join(" / ")}
+                          {p.role ? `${p.role} · ` : ""}{p.mbti} · {p.tags.slice(0, 2).map(tx).join(" / ")}
                         </p>
                       </div>
                       <span className="text-xs px-2 py-1 rounded-full bg-primary/20 text-primary-glow font-bold">
@@ -559,15 +595,28 @@ export default function Agent() {
               className="w-full max-h-[90%] overflow-y-auto rounded-t-3xl bg-card border-t border-border p-5 space-y-4 animate-slide-up"
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Bot className="h-5 w-5 text-primary" />
+                <div className="flex items-center gap-2.5">
+                  <div className="flex -space-x-2">
+                    <div className="h-9 w-9 rounded-full overflow-hidden border-2 border-primary/50 bg-card grid place-items-center">
+                      {avatarDataUrl ? (
+                        <img src={avatarDataUrl} alt="Me" className="w-full h-full object-cover" />
+                      ) : (
+                        <PurccLogo size={24} />
+                      )}
+                    </div>
+                    <img
+                      src={simTarget.photo}
+                      alt={simTarget.name}
+                      className="h-9 w-9 rounded-full object-cover border-2 border-accent/60"
+                    />
+                  </div>
                   <div>
                     <p className="font-bold text-sm">
                       DELULU × {tx(simTarget.name)} {t("模擬試聊", "Vibe Check")}
                     </p>
                     {simResult && (
                       <p className="text-[10px] text-muted-foreground">
-                        {simResult.source === "edge" ? "Live Edge AI" : t("雙人格共鳴模擬引擎", "Persona Twin Engine")}
+                        {simResult.source === "edge" ? "Live Edge AI" : t("DELULU 雙分身默契演練", "Persona Twin Dialogue")}
                       </p>
                     )}
                   </div>

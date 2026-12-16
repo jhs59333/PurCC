@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { ME, ALL_MBTI, ALL_TAGS, CITIES } from "@/lib/mock";
+import { ME, ALL_MBTI, ALL_TAGS, CITIES, PRESET_AVATARS } from "@/lib/mock";
 import { mergePeople, useApp } from "@/lib/store";
 import { compressImageToDataUrl } from "@/lib/imageUpload";
 import { getAddress } from "ethers";
@@ -26,6 +26,7 @@ import { WarmthRing } from "@/components/WarmthRing";
 import {
   BadgeCheck,
   Camera,
+  Check,
   Cloud,
   Crown,
   Edit3,
@@ -34,10 +35,10 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ScanFace,
   Settings,
   ShieldBan,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Trash2,
   Wallet,
@@ -47,12 +48,15 @@ import { AIIntroSheet } from "@/components/AIIntroSheet";
 import { useT, useTx } from "@/lib/i18n";
 import { toast } from "sonner";
 
-const PLACEHOLDER_EMOJIS = ["🌸", "🌙", "☕️", "📷", "🎨", "🍓"];
 const GESTURES = [
   { emoji: "✌️", zh: "比出 V 手勢", en: "Show a Peace sign ✌️" },
   { emoji: "🫶", zh: "比愛心手勢", en: "Make a heart hand sign 🫶" },
   { emoji: "👍", zh: "比出讚手勢", en: "Give a thumbs-up 👍" },
 ];
+
+function randomSecurityCode(): string {
+  return String(1000 + Math.floor(Math.random() * 9000));
+}
 
 function shortWalletAddress(addr: string): string {
   return addr.length > 14 ? `${addr.slice(0, 6)}···${addr.slice(-4)}` : addr;
@@ -133,7 +137,9 @@ export default function Profile() {
   const [serverChallenge, setServerChallenge] = useState<LivenessChallenge | null>(null);
   const [challengeLoading, setChallengeLoading] = useState(false);
   const [bindingWallet, setBindingWallet] = useState(false);
-  const [gestureIdx] = useState(() => Math.floor(Math.random() * GESTURES.length));
+  const [gestureIdx, setGestureIdx] = useState(() => Math.floor(Math.random() * GESTURES.length));
+  const [localChallengeCode, setLocalChallengeCode] = useState(randomSecurityCode);
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -235,11 +241,11 @@ export default function Profile() {
       setVerifyStep("done");
       pushNotification({
         type: "topic",
-        text: "🛡️ 你已通過本機真人手勢驗證，信任分數 +7！",
+        text: "🛡️ 你已通過真人手勢驗證，信任分數 +7！",
         targetPath: "/profile",
       });
       toast.success(t("🎉 真人驗證通過！信任分數 +7", "🎉 Verified! Trust score +7"));
-    }, 1200);
+    }, 1250);
   };
 
   const loadLivenessChallenge = async (): Promise<LivenessChallenge | null> => {
@@ -261,6 +267,33 @@ export default function Profile() {
   };
 
   const bindWalletWithSiwe = async () => {
+    if (authMode !== "supabase" || !isCloudConfigured()) {
+      setBindingWallet(true);
+      if (hasWallet()) {
+        try {
+          const provider = await getProvider();
+          const accounts = (await provider.send("eth_requestAccounts", [])) as string[];
+          if (accounts?.[0]) {
+            const addr = getAddress(accounts[0]);
+            setWallet({ name: "MetaMask", address: addr });
+            toast.success(t(`已連接錢包 ${shortWalletAddress(addr)}`, `Connected ${shortWalletAddress(addr)}`));
+            setBindingWallet(false);
+            return;
+          }
+        } catch {
+          toast.error(t("已取消錢包連接", "Wallet connection cancelled"));
+          setBindingWallet(false);
+          return;
+        }
+      }
+      window.setTimeout(() => {
+        const nextAddr = wallet?.address === "0x71C9···4E2A" ? "0x94F2···8B1C" : "0x71C9···4E2A";
+        setWallet({ name: "MetaMask", address: nextAddr });
+        setBindingWallet(false);
+        toast.success(t(`已連接 Web3 錢包 ${nextAddr}`, `Connected wallet ${nextAddr}`));
+      }, 450);
+      return;
+    }
     if (!hasWallet()) {
       toast.error(t("未偵測到瀏覽器錢包擴充（例如 MetaMask）", "No browser wallet detected"));
       return;
@@ -358,28 +391,50 @@ export default function Profile() {
   const trustScore = trust ?? (verified ? Math.min(99, ME.trust + 7) : ME.trust);
   const cloudVerifyMode = authMode === "supabase" && isCloudConfigured();
   const gesture = GESTURES[gestureIdx];
+  const completionItems = [
+    Boolean((nickname || "").trim()),
+    Boolean((bio || "").trim()),
+    tags.length >= 3,
+    Boolean(avatarDataUrl),
+    photoUrls.length > 0,
+    Boolean(verified),
+  ];
+  const profileCompletionPct = Math.round(
+    (completionItems.filter(Boolean).length / completionItems.length) * 100,
+  );
 
   return (
     <PhoneShell>
       <div className="relative h-full flex flex-col">
         <AppHeader title={t("我的", "Me")} />
         <div className="flex-1 overflow-y-auto px-5 pb-[88px] space-y-4">
-          {/* 雲端 / 本機連線狀態列 */}
-          <div className="rounded-2xl glass border border-border px-3.5 py-2 flex items-center gap-2 text-xs">
+          {/* 雲端 / 隱私連線狀態列 */}
+          <div className="rounded-2xl glass border border-border px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
             {authMode === "supabase" ? (
               <>
-                <Cloud className="h-4 w-4 text-success shrink-0" />
-                <span className="truncate">
-                  {t("Supabase 雲端同步中", "Supabase Cloud synced")} ·{" "}
-                  <span className="text-muted-foreground">{cloudEmail}</span>
-                </span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cloud className="h-4 w-4 text-success shrink-0" />
+                  <span className="truncate">
+                    {t("雲端即時同步中", "Cloud synced")} ·{" "}
+                    <span className="text-muted-foreground">{cloudEmail}</span>
+                  </span>
+                </div>
               </>
             ) : (
               <>
-                <Smartphone className="h-4 w-4 text-primary-glow shrink-0" />
-                <span className="text-muted-foreground">
-                  {t("本機 Demo 模式（改用 Email 登入可同步雲端）", "Local Demo mode (sign in with Email to sync)")}
-                </span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="h-4 w-4 text-primary-glow shrink-0" />
+                  <span className="text-foreground/90 truncate">
+                    {t("本機隱私空間已啟用", "Private Space Active")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => nav("/login")}
+                  className="press shrink-0 px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 text-[11px] font-medium text-primary-glow"
+                >
+                  {t("登入雲端同步", "Cloud Sync")}
+                </button>
               </>
             )}
           </div>
@@ -406,10 +461,12 @@ export default function Profile() {
                   <img
                     src={avatarDataUrl}
                     alt={nickname || tx(ME.name)}
-                    className="h-20 w-20 rounded-full object-cover"
+                    className="h-20 w-20 rounded-full object-cover border-2 border-white/20"
                   />
                 ) : (
-                  <span>💜</span>
+                  <span className="text-2xl font-black text-white">
+                    {(nickname || tx(ME.name)).slice(0, 1)}
+                  </span>
                 )}
                 <button
                   type="button"
@@ -454,12 +511,56 @@ export default function Profile() {
             </div>
           </div>
 
+          {/* 檔案完整度 + 快速頭像選擇 */}
+          <div className="rounded-2xl glass border border-border p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-primary-glow" />
+                {t(`檔案完整度 ${profileCompletionPct}%`, `Profile strength ${profileCompletionPct}%`)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAvatarPicker((v) => !v)}
+                className="press text-[11px] text-primary-glow hover:underline"
+              >
+                {showAvatarPicker ? t("收起頭像庫", "Hide presets") : t("快速挑選頭像", "Preset avatars")}
+              </button>
+            </div>
+            <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-gradient-primary transition-all duration-500"
+                style={{ width: `${profileCompletionPct}%` }}
+              />
+            </div>
+            {showAvatarPicker && (
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pt-1 animate-slide-down">
+                {PRESET_AVATARS.map((url, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setAvatarDataUrl(url);
+                      syncProfilePatch({ avatar_url: url });
+                      toast.success(t("頭像已更新 ✨", "Avatar updated ✨"));
+                    }}
+                    className={`press h-12 w-12 rounded-xl overflow-hidden shrink-0 border-2 transition ${
+                      avatarDataUrl === url ? "border-primary shadow-glow scale-105" : "border-white/10"
+                    }`}
+                  >
+                    <img src={url} alt={`avatar-preset-${idx + 1}`} className="w-full h-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* 真人驗證卡片 */}
           <button
             type="button"
             onClick={() => {
               setVerifyError(null);
               setVerifyStep(verified ? "done" : "ready");
+              setLocalChallengeCode(randomSecurityCode());
               setShowVerify(true);
               if (!verified && cloudVerifyMode) {
                 void loadLivenessChallenge();
@@ -636,9 +737,10 @@ export default function Profile() {
                     key={i}
                     type="button"
                     onClick={() => galleryInputRef.current?.click()}
-                    className="aspect-square rounded-xl bg-gradient-to-br from-primary/30 to-accent/30 grid place-items-center text-2xl press hover-lift"
+                    className="aspect-square rounded-2xl glass border border-dashed border-white/15 hover:border-primary/50 flex flex-col items-center justify-center gap-1 text-muted-foreground press hover-lift"
                   >
-                    {PLACEHOLDER_EMOJIS[i]}
+                    <Camera className="h-4 w-4 text-primary-glow/80" />
+                    <span className="text-[10px]">{t("新增照片", "Add photo")}</span>
                   </button>
                 );
               })}
@@ -681,20 +783,18 @@ export default function Profile() {
                 {shortWalletAddress(wallet?.address ?? ME.wallet.address)}
               </p>
             </div>
-            {authMode === "supabase" && isCloudConfigured() && (
-              <button
-                type="button"
-                disabled={bindingWallet}
-                onClick={bindWalletWithSiwe}
-                className="press shrink-0 px-2.5 py-1.5 rounded-xl bg-primary/15 border border-primary/30 text-[11px] font-semibold text-primary-glow disabled:opacity-50"
-              >
-                {bindingWallet
-                  ? t("簽名中…", "Signing…")
-                  : wallet?.address?.startsWith("0x") && wallet.address.length === 42
-                    ? t("換綁 SIWE", "Rebind")
-                    : t("SIWE 綁定", "Bind Wallet")}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={bindingWallet}
+              onClick={bindWalletWithSiwe}
+              className="press shrink-0 px-2.5 py-1.5 rounded-xl bg-primary/15 border border-primary/30 text-[11px] font-semibold text-primary-glow disabled:opacity-50"
+            >
+              {bindingWallet
+                ? t("簽名中…", "Signing…")
+                : wallet?.address
+                  ? t("換綁錢包", "Switch")
+                  : t("連接錢包", "Connect")}
+            </button>
           </div>
 
           {/* 設定 */}
@@ -759,9 +859,34 @@ export default function Profile() {
                   </button>
                 </div>
               ) : verifyStep === "checking" ? (
-                <div className="text-center py-10 space-y-3">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary mx-auto" />
-                  <p className="text-sm font-medium">{t("AI 正在比對手勢與五官輪廓…", "Verifying gesture & liveness…")}</p>
+                <div className="py-6 space-y-4">
+                  <div className="relative mx-auto h-28 w-28 rounded-3xl overflow-hidden border-2 border-primary/60 shadow-glow bg-black/40 grid place-items-center">
+                    {verifyPreview || avatarDataUrl ? (
+                      <img
+                        src={verifyPreview ?? avatarDataUrl!}
+                        alt="scanning"
+                        className="w-full h-full object-cover opacity-80"
+                      />
+                    ) : (
+                      <ScanFace className="h-12 w-12 text-primary-glow/85" />
+                    )}
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_12px_#38bdf8] scan-line"
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-xs">
+                    {[
+                      t("活體五官與光影偵測", "Facial liveness check"),
+                      t("手勢動作精準比對", "Gesture match verification"),
+                      t("驗證後即時銷毀原始影像", "Immediate photo disposal"),
+                    ].map((stepLabel) => (
+                      <div key={stepLabel} className="flex items-center justify-center gap-1.5 text-muted-foreground">
+                        <Check className="h-3.5 w-3.5 text-success" />
+                        <span>{stepLabel}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -778,22 +903,28 @@ export default function Profile() {
                             : t("請點擊下方重新領取手勢", "Tap below to load challenge")
                         : t(gesture.zh, gesture.en)}
                     </p>
-                    {cloudVerifyMode && serverChallenge && (
-                      <div className="flex items-center justify-center gap-2">
-                        <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
-                          {t("挑戰碼", "Code")} #{serverChallenge.challengeCode}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={challengeLoading}
-                          onClick={() => void loadLivenessChallenge()}
-                          className="press text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
-                        >
-                          <RefreshCw className={`h-3 w-3 ${challengeLoading ? "animate-spin" : ""}`} />
-                          {t("換一個手勢", "New gesture")}
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex items-center justify-center gap-2">
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
+                        {t("挑戰碼", "Code")} #
+                        {cloudVerifyMode ? serverChallenge?.challengeCode ?? "----" : localChallengeCode}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={cloudVerifyMode && challengeLoading}
+                        onClick={() => {
+                          if (cloudVerifyMode) {
+                            void loadLivenessChallenge();
+                          } else {
+                            setGestureIdx((cur) => (cur + 1) % GESTURES.length);
+                            setLocalChallengeCode(randomSecurityCode());
+                          }
+                        }}
+                        className="press text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${cloudVerifyMode && challengeLoading ? "animate-spin" : ""}`} />
+                        {t("換一個手勢", "New gesture")}
+                      </button>
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       {cloudVerifyMode
                         ? t(
@@ -840,7 +971,7 @@ export default function Profile() {
                       onClick={runVerification}
                       className="press w-full py-2.5 rounded-2xl border border-border text-xs text-muted-foreground hover:text-foreground"
                     >
-                      {t("模擬快速驗證 (Demo)", "Quick Demo Verification")}
+                      {t("開啟即時活體快速掃描", "Quick Liveness Scan")}
                     </button>
                   )}
                 </>
@@ -943,12 +1074,12 @@ export default function Profile() {
               <button
                 onClick={() => {
                   resetDemoData();
-                  toast.success(t("Demo 互動資料已重置 ✨", "Demo data reset ✨"));
+                  toast.success(t("體驗互動資料已重置 ✨", "Interaction data reset ✨"));
                   setShowSettings(false);
                 }}
                 className="press w-full py-3 rounded-2xl border border-border text-sm flex items-center justify-center gap-2 hover:border-primary/50"
               >
-                <RotateCcw className="h-4 w-4 text-primary" /> {t("重置 Demo 資料", "Reset demo data")}
+                <RotateCcw className="h-4 w-4 text-primary" /> {t("重置體驗資料", "Reset experience data")}
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { ME, PEOPLE, POSTS, type Person } from "@/lib/mock";
+import { ME, PEOPLE, POSTS, POST_IMAGES, type Person } from "@/lib/mock";
 import {
   countConversationRounds,
   DEFAULT_PREFERENCE_WEIGHTS,
@@ -35,6 +35,7 @@ export type ChatMsg = {
   createdAt: number;
   audioDataUrl?: string;
   audioSec?: number;
+  imageUrl?: string;
   postQuote?: PostQuote;
   cardPayload?: IcebreakerCardPayload;
   read?: boolean;
@@ -181,6 +182,7 @@ function createInitialPosts(now = Date.now()): FeedPost[] {
       likes: p.likes,
       liked: p.liked,
       activityTag: tagMap[p.id],
+      imageUrl: POST_IMAGES[p.id],
       commentsList: seededComments[p.id] ?? [],
     })),
     {
@@ -193,6 +195,7 @@ function createInitialPosts(now = Date.now()): FeedPost[] {
       likes: 7,
       liked: false,
       activityTag: "喝咖啡",
+      imageUrl: POST_IMAGES.po_me_1,
       commentsList: [],
     },
   ];
@@ -602,11 +605,13 @@ export type State = ReturnType<typeof createInitialState> & {
       markRead?: boolean;
       audioDataUrl?: string;
       audioSec?: number;
+      imageUrl?: string;
       postQuote?: PostQuote;
       cardPayload?: IcebreakerCardPayload;
       read?: boolean;
     },
   ) => ChatMsg;
+  markMyMessagesRead: (personId: string) => void;
   toggleLoveMessage: (personId: string, msgId: string) => void;
   markChatRead: (personId: string) => void;
   pushNotification: (n: Omit<NotificationItem, "id" | "createdAt" | "read"> & { read?: boolean }) => void;
@@ -1486,6 +1491,7 @@ export const useApp = create<State>()(
           loved: msg.loved,
           audioDataUrl: msg.audioDataUrl,
           audioSec: msg.audioSec,
+          imageUrl: msg.imageUrl,
           postQuote: msg.postQuote,
           cardPayload: msg.cardPayload,
           read: msg.read ?? (msg.mine ? state.plan === "Premium" : true),
@@ -1537,6 +1543,18 @@ export const useApp = create<State>()(
         });
         return created;
       },
+
+      markMyMessagesRead: (personId) =>
+        set((s) => {
+          const prev = s.messagesByPerson[personId] ?? [];
+          if (!prev.some((m) => m.mine && !m.read)) return s;
+          return {
+            messagesByPerson: {
+              ...s.messagesByPerson,
+              [personId]: prev.map((m) => (m.mine ? { ...m, read: true } : m)),
+            },
+          };
+        }),
 
       toggleLoveMessage: (personId, msgId) =>
         set((s) => ({

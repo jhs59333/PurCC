@@ -1,11 +1,13 @@
 import { useLang, useT, useTx } from "@/lib/i18n";
 import { compressImageToDataUrl, formatRelativeTime } from "@/lib/imageUpload";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PhoneShell } from "@/components/PhoneShell";
 import { TabBar } from "@/components/TabBar";
 import { AppHeader } from "@/components/AppHeader";
-import { useApp, type FeedPost, type PostInvite } from "@/lib/store";
+import { PurccLogo } from "@/components/PurccLogo";
+import { POST_LOCATIONS } from "@/lib/mock";
+import { mergePeople, useApp, type FeedPost, type PostInvite } from "@/lib/store";
 import {
   addCloudPostComment,
   cancelCloudPostInvite,
@@ -18,9 +20,11 @@ import {
 } from "@/lib/backend";
 import { toast } from "sonner";
 import {
+  BadgeCheck,
   Check,
   Heart,
   ImagePlus,
+  MapPin,
   MessageCircle,
   MessageCircleHeart,
   Plus,
@@ -42,6 +46,9 @@ export default function Community() {
   const {
     authMode,
     cloudUserId,
+    cloudPeople,
+    avatarDataUrl,
+    nickname,
     posts,
     matches,
     postInvites,
@@ -55,6 +62,7 @@ export default function Community() {
     setPostsFromCloud,
   } = useApp();
 
+  const allPeople = useMemo(() => mergePeople(cloudPeople), [cloudPeople]);
   const [filterTag, setFilterTag] = useState<string>("ALL");
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -68,6 +76,15 @@ export default function Community() {
   const [submittingInvite, setSubmittingInvite] = useState(false);
   const [respondingInviteId, setRespondingInviteId] = useState<string | null>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
+  const autoInviteTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const timers = autoInviteTimersRef.current;
+    return () => {
+      timers.forEach((tid) => window.clearTimeout(tid));
+      timers.clear();
+    };
+  }, []);
 
   const myActorId = authMode === "supabase" && cloudUserId ? cloudUserId : "me";
   const matchedPersonIds = new Set(matches.map((m) => m.personId));
@@ -209,10 +226,27 @@ export default function Community() {
           note: inviteNote,
         });
       }
-      sendPostInvite(p.id, inviteNote, cloudInviteId);
+      const createdInvite = sendPostInvite(p.id, inviteNote, cloudInviteId);
       setInviteTargetPostId(null);
       setInviteNote("");
       toast.success(t("已送出「想同頻 +1」邀約 ✨", "Sent +1 invite ✨"));
+      if (authMode !== "supabase" && createdInvite) {
+        const timerId = window.setTimeout(() => {
+          autoInviteTimersRef.current.delete(createdInvite.id);
+          const stillPending = useApp
+            .getState()
+            .postInvites.find((inv) => inv.id === createdInvite.id && inv.status === "pending");
+          if (!stillPending) return;
+          respondPostInvite(createdInvite.id, "accepted");
+          toast.success(
+            t(
+              `✨ ${p.author} 接受了你的 +1 邀約！點擊「去聊天」開始對話`,
+              `✨ ${tx(p.author)} accepted your +1 invite! Tap Open Chat`,
+            ),
+          );
+        }, 3200);
+        autoInviteTimersRef.current.set(createdInvite.id, timerId);
+      }
     } catch (err: unknown) {
       toast.error(
         err instanceof Error ? err.message : t("送出邀約失敗，請稍後再試", "Failed to send invite"),
@@ -223,6 +257,11 @@ export default function Community() {
   };
 
   const handleCancelInvite = async (inv: PostInvite) => {
+    const tid = autoInviteTimersRef.current.get(inv.id);
+    if (tid) {
+      window.clearTimeout(tid);
+      autoInviteTimersRef.current.delete(inv.id);
+    }
     try {
       if (authMode === "supabase" && cloudUserId && !inv.id.startsWith("inv_")) {
         await cancelCloudPostInvite(inv.id);
@@ -410,15 +449,25 @@ export default function Community() {
                 </span>
               </div>
               <div className="space-y-2">
-                {incomingPendingInvites.map((inv) => (
+                {incomingPendingInvites.map((inv) => {
+                  const reqPerson = allPeople.find((x) => x.id === inv.requesterId);
+                  return (
                   <div
                     key={inv.id}
                     className="rounded-2xl bg-background/60 border border-border p-3 space-y-2"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="h-8 w-8 rounded-full bg-gradient-warm grid place-items-center text-sm shrink-0">
-                        {inv.requesterAvatar}
-                      </div>
+                      {reqPerson ? (
+                        <img
+                          src={reqPerson.photo}
+                          alt={inv.requesterName}
+                          className="h-9 w-9 rounded-full object-cover border border-primary/40 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-9 w-9 rounded-full bg-gradient-warm grid place-items-center text-sm font-bold text-white shrink-0">
+                          {tx(inv.requesterName).slice(0, 1)}
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-semibold truncate">{tx(inv.requesterName)}</span>
@@ -458,7 +507,8 @@ export default function Community() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
@@ -469,6 +519,8 @@ export default function Community() {
             </div>
           )}
           {visiblePosts.map((p, i) => {
+            const authorPerson = p.authorId ? allPeople.find((x) => x.id === p.authorId) : undefined;
+            const postLocation = POST_LOCATIONS[p.id];
             const myInvite = p.authorId
               ? postInvites.find((inv) => inv.postId === p.id && inv.requesterId === myActorId)
               : undefined;
@@ -490,13 +542,37 @@ export default function Community() {
                   onClick={() => p.authorId && nav(`/people/${p.authorId}`)}
                   className="press flex items-center gap-3 text-left flex-1 min-w-0 disabled:cursor-default"
                 >
-                  <div className="h-10 w-10 rounded-full bg-gradient-warm grid place-items-center text-lg shrink-0">
-                    {p.avatar}
-                  </div>
+                  {authorPerson ? (
+                    <img
+                      src={authorPerson.photo}
+                      alt={p.author}
+                      className="h-10 w-10 rounded-full object-cover border border-primary/35 shrink-0"
+                    />
+                  ) : avatarDataUrl ? (
+                    <img
+                      src={avatarDataUrl}
+                      alt={nickname || tx(p.author)}
+                      className="h-10 w-10 rounded-full object-cover border border-primary/40 shrink-0"
+                    />
+                  ) : (
+                    <div className="h-10 w-10 rounded-full overflow-hidden grid place-items-center bg-primary/20 border border-primary/30 shrink-0">
+                      <PurccLogo size={26} />
+                    </div>
+                  )}
                   <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">{tx(p.author)}</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {formatRelativeTime(p.createdAt, lang)}
+                    <p className="text-sm font-semibold truncate flex items-center gap-1">
+                      <span className="truncate">{!p.authorId && nickname ? nickname : tx(p.author)}</span>
+                      {authorPerson?.verified && (
+                        <BadgeCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                      )}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 truncate">
+                      <span>{formatRelativeTime(p.createdAt, lang)}</span>
+                      {postLocation && (
+                        <span className="inline-flex items-center gap-0.5 text-foreground/70 truncate">
+                          · <MapPin className="h-2.5 w-2.5 text-primary-glow shrink-0" /> {postLocation}
+                        </span>
+                      )}
                     </p>
                   </div>
                 </button>
@@ -509,17 +585,10 @@ export default function Community() {
 
               <p className="mt-3 text-sm leading-relaxed whitespace-pre-wrap">{tx(p.text)}</p>
 
-              {p.imageUrl ? (
-                <div className="mt-3 rounded-2xl overflow-hidden max-h-60">
-                  <img src={p.imageUrl} alt="post" className="w-full h-full object-cover" />
+              {p.imageUrl && (
+                <div className="mt-3 rounded-2xl overflow-hidden max-h-60 border border-white/10">
+                  <img src={p.imageUrl} alt="post" className="w-full h-56 object-cover" />
                 </div>
-              ) : (
-                i % 2 === 0 &&
-                !p.id.startsWith("post_") && (
-                  <div className="mt-3 aspect-[4/3] rounded-2xl bg-gradient-to-br from-primary/30 via-accent/30 to-pink-300/20 grid place-items-center text-4xl">
-                    {["🌅", "☕️", "🎨", "🌙"][i % 4]}
-                  </div>
-                )
               )}
 
               <footer className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -556,24 +625,13 @@ export default function Community() {
                 )}
 
                 {p.authorId && !isMatchedAuthor && myInvite?.status === "pending" && (
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleCancelInvite(myInvite)}
-                      className="press flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 text-primary-glow text-[11px]"
-                    >
-                      <Check className="h-3 w-3" /> {t("已 +1 · 取消", "+1 Sent · Cancel")}
-                    </button>
-                    {authMode !== "supabase" && (
-                      <button
-                        type="button"
-                        onClick={() => handleRespondInvite(myInvite, "accepted")}
-                        className="press flex items-center gap-1 px-2 py-1 rounded-full border border-success/40 bg-success/10 text-success text-[10px]"
-                      >
-                        <Sparkles className="h-3 w-3" /> {t("模擬對方確認", "Simulate Accept")}
-                      </button>
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCancelInvite(myInvite)}
+                    className="ml-auto press flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/15 border border-primary/30 text-primary-glow text-[11px]"
+                  >
+                    <Check className="h-3 w-3" /> {t("已 +1 · 取消", "+1 Sent · Cancel")}
+                  </button>
                 )}
 
                 {p.authorId && !isMatchedAuthor && myInvite?.status === "declined" && (

@@ -18,6 +18,7 @@ import Membership from "./pages/Membership";
 import Notifications from "./pages/Notifications";
 import { RequireStage } from "./components/RequireStage";
 import { CloudSyncProvider } from "./components/CloudSyncProvider";
+import { DemoLiveSimulator } from "./components/DemoLiveSimulator";
 
 const queryClient = new QueryClient();
 const Router = import.meta.env.BASE_URL !== "/" ? HashRouter : BrowserRouter;
@@ -29,6 +30,7 @@ const App = () => (
       <Sonner />
       <Router>
         <CloudSyncProvider />
+        <DemoLiveSimulator />
         <Routes>
           <Route path="/" element={<Index />} />
           <Route path="/login" element={<WalletLogin />} />

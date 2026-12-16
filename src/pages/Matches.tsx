@@ -11,11 +11,11 @@ import {
   mergePeople,
   useApp,
 } from "@/lib/store";
-import { computeDynamicWarmth } from "@/lib/matching";
+import { computeDynamicWarmth, computeVibeBreakdown } from "@/lib/matching";
 import { ensureCloudMatch, recordCloudSwipe } from "@/lib/backend";
 import { WarmthRing } from "@/components/WarmthRing";
 import { toast } from "sonner";
-import { BadgeCheck, Clock, Compass, Crown, Heart, Lock, X } from "lucide-react";
+import { BadgeCheck, Clock, Compass, Crown, Heart, Lock, Search, Sparkles, X } from "lucide-react";
 
 export default function Matches() {
   const tx = useTx();
@@ -27,6 +27,9 @@ export default function Matches() {
     authMode,
     cloudUserId,
     cloudPeople,
+    mbti,
+    city,
+    tags: myTags,
     matches,
     matchIdByPerson,
     messagesByPerson,
@@ -35,6 +38,7 @@ export default function Matches() {
     onlineByUserId,
     admirerIds,
     plan,
+    preferenceWeights,
     acceptAdmirer,
     dismissAdmirer,
     setMatchId,
@@ -42,6 +46,8 @@ export default function Matches() {
 
   const allPeople = mergePeople(cloudPeople);
   const [tab, setTab] = useState<"chats" | "likes">("chats");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [chatFilter, setChatFilter] = useState<"all" | "unread" | "online" | "blind">("all");
   const now = Date.now();
 
   const visibleMatches = matches
@@ -66,6 +72,23 @@ export default function Matches() {
     .filter((id) => !blocked.includes(id) && !matches.some((m) => m.personId === id))
     .map((id) => allPeople.find((p) => p.id === id))
     .filter((p): p is NonNullable<typeof p> => !!p);
+
+  const filteredMatches = visibleMatches.filter(({ m, person, lastMsg, blindLocked }) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const displayName = blindLocked ? "神秘人" : `${person.name} ${tx(person.name)}`;
+      const msgText = lastMsg ? `${lastMsg.text} ${tx(lastMsg.text)}` : "";
+      if (!displayName.toLowerCase().includes(q) && !msgText.toLowerCase().includes(q)) {
+        return false;
+      }
+    }
+    if (chatFilter === "unread" && !(m.unread > 0)) return false;
+    if (chatFilter === "blind" && !m.isBlind) return false;
+    if (chatFilter === "online" && !isPersonVisibleOnline(person.id, onlineByUserId, privacy, authMode)) {
+      return false;
+    }
+    return true;
+  });
 
   const revealLimit = plan === "Premium" ? Infinity : plan === "Basic" ? 5 : 0;
 
@@ -130,6 +153,12 @@ export default function Matches() {
               <div className="grid grid-cols-2 gap-3">
                 {visibleAdmirers.map((p, idx) => {
                   const unlocked = idx < revealLimit;
+                  const vibeScore = computeVibeBreakdown(p, {
+                    myTags,
+                    myMbti: mbti,
+                    myCity: city,
+                    weights: preferenceWeights,
+                  }).score;
                   return (
                     <div
                       key={p.id}
@@ -144,6 +173,9 @@ export default function Matches() {
                           }`}
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                        <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-black/55 backdrop-blur border border-white/15 text-primary-glow font-semibold">
+                          <Sparkles className="h-2.5 w-2.5" /> {vibeScore}% {t("同頻", "Match")}
+                        </span>
                         {!unlocked && (
                           <Link
                             to="/membership"
@@ -221,43 +253,108 @@ export default function Matches() {
         ) : (
           <>
             <section className="px-5 pt-1 animate-slide-up">
-              <h2 className="text-sm font-medium text-muted-foreground mb-3">{tx("最新配對")}</h2>
-              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5">
-                {visibleMatches.slice(0, 8).map(({ person, blindLocked, warmthInfo }, i) => (
-                  <div key={person.id} style={{ animationDelay: `${i * 60}ms` }} className="shrink-0 w-20 text-center animate-tag-bounce">
-                    <Link to={`/people/${person.id}`} className="press block">
-                      <div className={`relative aspect-square rounded-2xl overflow-hidden bg-gradient-to-br ${person.color} shadow-soft hover-lift`}>
-                        <img
-                          src={person.photo}
-                          alt={person.name}
-                          loading="lazy"
-                          className={`absolute inset-0 w-full h-full object-cover transition ${blindLocked ? "blur-md scale-110" : ""}`}
-                        />
-                        {blindLocked && (
-                          <span className="absolute inset-0 grid place-items-center text-2xl bg-black/25">🎭</span>
-                        )}
-                        <div className="absolute -bottom-1 -right-1 z-10">
-                          <WarmthRing
-                            value={warmthInfo.value}
-                            heated={warmthInfo.heated}
-                            size={28}
-                            stroke={3}
-                          />
+              <h2 className="text-sm font-medium text-muted-foreground mb-2">{tx("最新配對")}</h2>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar py-2 -mx-5 px-5">
+                {visibleMatches.slice(0, 8).map(({ person, blindLocked, warmthInfo }, i) => {
+                  const railOnline =
+                    !blindLocked &&
+                    isPersonVisibleOnline(person.id, onlineByUserId, privacy, authMode);
+                  return (
+                    <div key={person.id} style={{ animationDelay: `${i * 60}ms` }} className="shrink-0 w-20 text-center animate-tag-bounce">
+                      <Link to={`/people/${person.id}`} className="press block">
+                        <div className="relative aspect-square">
+                          <div
+                            className={`relative h-full w-full rounded-2xl overflow-hidden bg-gradient-to-br ${person.color} shadow-soft hover-lift ${
+                              railOnline ? "ring-2 ring-success/80 ring-offset-2 ring-offset-background" : ""
+                            }`}
+                          >
+                            <img
+                              src={person.photo}
+                              alt={person.name}
+                              loading="lazy"
+                              className={`absolute inset-0 w-full h-full object-cover transition ${blindLocked ? "blur-md scale-110" : ""}`}
+                            />
+                            {blindLocked && (
+                              <span className="absolute inset-0 grid place-items-center text-2xl bg-black/25">🎭</span>
+                            )}
+                          </div>
+                          <div className="absolute -bottom-1 -right-1 z-10">
+                            <WarmthRing
+                              value={warmthInfo.value}
+                              heated={warmthInfo.heated}
+                              size={28}
+                              stroke={3}
+                            />
+                          </div>
                         </div>
-                      </div>
-                      <p className="mt-2 text-xs truncate">
-                        {blindLocked ? tx("神秘人") : tx(person.name)}
-                      </p>
-                    </Link>
-                  </div>
-                ))}
+                        <p className="mt-2 text-xs truncate flex items-center justify-center gap-0.5">
+                          <span className="truncate">{blindLocked ? tx("神秘人") : tx(person.name)}</span>
+                          {!blindLocked && person.verified && (
+                            <BadgeCheck className="h-3 w-3 text-sky-400 shrink-0" />
+                          )}
+                        </p>
+                      </Link>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
-            <section className="flex-1 overflow-y-auto px-5 mt-4 pb-[88px]">
-              <h2 className="text-sm font-medium text-muted-foreground mb-2">{tx("訊息")}</h2>
-              <ul className="space-y-1">
-                {visibleMatches.map(({ m, person, lastMsg, latestAt, remainHours, blindLocked }, i) => {
+            <section className="flex-1 overflow-y-auto px-5 mt-3 pb-[88px]">
+              <div className="space-y-2 mb-3">
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t("搜尋配對或對話…", "Search matches or messages…")}
+                    className="w-full h-9 pl-9 pr-8 rounded-full bg-input/90 border border-border text-xs outline-none focus:border-primary"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      aria-label={t("清除搜尋", "Clear search")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-medium text-muted-foreground shrink-0">{tx("訊息")}</h2>
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        ["all", t("全部", "All")],
+                        ["unread", t("未讀", "Unread")],
+                        ["online", t("線上中", "Online")],
+                        ["blind", t("盲聊", "Blind")],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setChatFilter(k)}
+                        className={`press px-2.5 py-0.5 rounded-full text-[11px] border transition ${
+                          chatFilter === k
+                            ? "bg-primary/20 border-primary text-primary-glow font-medium"
+                            : "border-border text-muted-foreground"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {filteredMatches.length === 0 ? (
+                <div className="py-10 text-center text-xs text-muted-foreground">
+                  {t("找不到符合條件的對話 ✨", "No matching conversations ✨")}
+                </div>
+              ) : (
+                <ul className="space-y-1">
+                  {filteredMatches.map(({ m, person, lastMsg, latestAt, remainHours, blindLocked }, i) => {
                   const preview = lastMsg ? tx(lastMsg.text) : t("配對成功，打聲招呼吧 👋", "Matched! Say hello 👋");
                   const isOnline = isPersonVisibleOnline(
                     person.id,
@@ -286,19 +383,21 @@ export default function Matches() {
                         <Link
                           to={`/people/${person.id}`}
                           onClick={(e) => e.stopPropagation()}
-                          className={`relative h-12 w-12 rounded-full overflow-hidden bg-gradient-to-br ${person.color} press shrink-0`}
+                          className="relative h-12 w-12 press shrink-0"
                         >
-                          <img
-                            src={person.photo}
-                            alt={person.name}
-                            loading="lazy"
-                            className={`absolute inset-0 w-full h-full object-cover ${blindLocked ? "blur-sm scale-110" : ""}`}
-                          />
-                          {blindLocked && <span className="absolute inset-0 grid place-items-center text-base">🎭</span>}
+                          <div className={`relative h-full w-full rounded-full overflow-hidden bg-gradient-to-br ${person.color}`}>
+                            <img
+                              src={person.photo}
+                              alt={person.name}
+                              loading="lazy"
+                              className={`absolute inset-0 w-full h-full object-cover ${blindLocked ? "blur-sm scale-110" : ""}`}
+                            />
+                            {blindLocked && <span className="absolute inset-0 grid place-items-center text-base">🎭</span>}
+                          </div>
                           {isOnline && (
                             <span
                               data-testid={`matches-online-dot-${person.id}`}
-                              className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-success border-2 border-background animate-pulse-dot"
+                              className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-success border-2 border-background animate-pulse-dot z-10"
                             />
                           )}
                         </Link>
@@ -360,7 +459,8 @@ export default function Matches() {
                     </li>
                   );
                 })}
-              </ul>
+                </ul>
+              )}
             </section>
           </>
         )}

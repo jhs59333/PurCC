@@ -59,6 +59,7 @@ import {
   Camera,
   Clock,
   EyeOff,
+  ImagePlus,
   Loader2,
   Lock,
   Mic,
@@ -111,6 +112,7 @@ export default function Chat() {
     applyCloudMediaCapsuleEvent,
     toggleLoveMessage,
     markChatRead,
+    markMyMessagesRead,
     extendMatch,
     rescueMatchWithCapsule,
     unmatch,
@@ -148,6 +150,7 @@ export default function Chat() {
   const [capsuleUploading, setCapsuleUploading] = useState(false);
   const [unlockingCapsuleId, setUnlockingCapsuleId] = useState<string | null>(null);
   const capsulePhotoInputRef = useRef<HTMLInputElement>(null);
+  const chatPhotoInputRef = useRef<HTMLInputElement>(null);
   const [voice, setVoice] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
@@ -164,6 +167,7 @@ export default function Chat() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyTimerRef = useRef<number | null>(null);
+  const readReceiptTimerRef = useRef<number | null>(null);
   const typingPresenceTimerRef = useRef<number | null>(null);
   const iceChannelRef = useRef<ReturnType<typeof subscribeToIcebreakerChannel> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -179,6 +183,7 @@ export default function Chat() {
     return () => {
       mountedRef.current = false;
       if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+      if (readReceiptTimerRef.current) window.clearTimeout(readReceiptTimerRef.current);
       if (typingPresenceTimerRef.current) window.clearTimeout(typingPresenceTimerRef.current);
       if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
       audioElRef.current?.pause();
@@ -212,6 +217,10 @@ export default function Chat() {
     if (replyTimerRef.current) {
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
+    }
+    if (readReceiptTimerRef.current) {
+      window.clearTimeout(readReceiptTimerRef.current);
+      readReceiptTimerRef.current = null;
     }
     setTyping(false);
   }, [person.id, cloudMatchId, markChatRead, setLocalChatActivity]);
@@ -516,7 +525,7 @@ export default function Chat() {
 
   const send = async (
     content: string,
-    extra?: { audioDataUrl?: string; audioSec?: number; fromCapsule?: boolean },
+    extra?: { audioDataUrl?: string; audioSec?: number; imageUrl?: string; fromCapsule?: boolean },
   ) => {
     const trimmed = content.trim();
     if (!trimmed) return;
@@ -589,8 +598,10 @@ export default function Chat() {
     addMessage(person.id, {
       text: trimmed,
       mine: true,
+      read: false,
       audioDataUrl: extra?.audioDataUrl,
       audioSec: extra?.audioSec,
+      imageUrl: extra?.imageUrl,
       postQuote: quoteToSend,
     });
 
@@ -600,11 +611,17 @@ export default function Chat() {
       }, 350);
     }
 
-    setTyping(true);
-
+    if (readReceiptTimerRef.current) window.clearTimeout(readReceiptTimerRef.current);
     if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
     const currentHistory = [...(useApp.getState().messagesByPerson[person.id] ?? [])];
     const targetPersonId = person.id;
+    const prevMutualTurns = computeMutualTurns(currentHistory.slice(0, -1)).mutualTurns;
+
+    readReceiptTimerRef.current = window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      markMyMessagesRead(targetPersonId);
+      setTyping(true);
+    }, 450);
 
     replyTimerRef.current = window.setTimeout(async () => {
       const res = await generatePersonaReply({
@@ -616,8 +633,47 @@ export default function Chat() {
       });
       if (!mountedRef.current) return;
       setTyping(false);
+      markMyMessagesRead(targetPersonId);
       addMessage(targetPersonId, { text: res.reply, mine: false, markRead: true });
+
+      const updatedState = useApp.getState();
+      const afterMutualTurns = computeMutualTurns(updatedState.messagesByPerson[targetPersonId] ?? []).mutualTurns;
+      const personCaps = updatedState.capsulesByPerson[targetPersonId] ?? [];
+      const newlyUnlocked = personCaps.find(
+        (c) =>
+          !c.ownerIsMe &&
+          !c.unlockedAt &&
+          prevMutualTurns < c.requiredTurns &&
+          afterMutualTurns >= c.requiredTurns,
+      );
+      if (newlyUnlocked) {
+        toast.success(
+          t(
+            `🔓 與 ${person.name} 的互聊已達標，可以解鎖私密膠囊了！`,
+            `🔓 Mutual turns reached — tap the capsule above to unlock!`,
+          ),
+        );
+      }
     }, 1050);
+  };
+
+  const handleSendChatPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      let url: string | null = null;
+      if (isCloudPartner && cloudUserId) {
+        const ext = file.name.split(".").pop() || "jpg";
+        url = await uploadMediaToStorage("photos", cloudUserId, file, ext);
+      }
+      if (!url) {
+        url = await compressImageToDataUrl(file, 560, 0.8);
+      }
+      await send(t("📷 分享了一張照片", "📷 Shared a photo"), { imageUrl: url });
+    } catch {
+      toast.error(t("圖片讀取失敗，請換一張試試", "Could not read photo"));
+    }
   };
 
   const doubleTap = (e: React.MouseEvent, m: ChatMsg) => {
@@ -1288,6 +1344,12 @@ export default function Chat() {
                     </div>
                   )}
 
+                  {m.imageUrl && (
+                    <div className="mb-2 rounded-xl overflow-hidden max-w-[220px] border border-white/15">
+                      <img src={m.imageUrl} alt="shared" className="w-full max-h-52 object-cover" />
+                    </div>
+                  )}
+
                   {isVoice ? (
                     <div className="flex items-center gap-2.5 min-w-[150px]">
                       <button
@@ -1322,11 +1384,16 @@ export default function Chat() {
 
                   {m.loved && <span className="absolute -top-2 -right-1 text-sm">💜</span>}
                 </div>
-                {m.mine && (
-                  <span className="text-[10px] text-muted-foreground mt-0.5 px-1">
-                    {m.read || plan === "Premium" ? t("已讀 ✓✓", "Read ✓✓") : t("已送出 ✓", "Sent ✓")}
+                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 px-1">
+                  <span className="tabular-nums opacity-75">
+                    {new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                   </span>
-                )}
+                  {m.mine && (
+                    <span>
+                      {m.read || plan === "Premium" ? t("已讀 ✓✓", "Read ✓✓") : t("已送出 ✓", "Sent ✓")}
+                    </span>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -1436,7 +1503,26 @@ export default function Chat() {
           </div>
         )}
 
+        {!showAi && (
+          <div className="px-3 pb-1.5 flex justify-end shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAi(true)}
+              className="press inline-flex items-center gap-1 text-[11px] px-3 py-1 rounded-full glass border border-primary/30 text-primary-glow"
+            >
+              <Sparkles className="h-3 w-3" /> {t("開啟 DELULU 聊天教練 ✨", "Show AI Coach ✨")}
+            </button>
+          </div>
+        )}
+
         <div className="p-3 border-t border-border/50 glass-strong shrink-0">
+          <input
+            ref={chatPhotoInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleSendChatPhoto}
+            className="hidden"
+          />
           {recording ? (
             <div className="flex items-center gap-3 h-12">
               <button onClick={stopRec} className="ripple press h-10 w-10 rounded-full bg-rose grid place-items-center text-white">
@@ -1465,6 +1551,14 @@ export default function Chat() {
                 title={t("埋藏雙向解鎖私密膠囊", "Bury mutual-turn private capsule")}
               >
                 <Lock className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => chatPhotoInputRef.current?.click()}
+                aria-label={t("傳送照片", "Send photo")}
+                className="press p-2 rounded-full text-muted-foreground hover:text-primary-glow hover:bg-primary/15"
+              >
+                <ImagePlus className="h-4 w-4" />
               </button>
               <button
                 onClick={() => setVoice(!voice)}

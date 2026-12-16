@@ -2,55 +2,55 @@
 @tailwind components;
 @tailwind utilities;
 
-/* PurCC Design System — 溫柔薰衣草紫 */
+/* PurCC Design System — Obsidian Velvet & Luminous Violet */
 @layer base {
   :root {
-    --background: 258 30% 12%;
-    --background-2: 258 30% 16%;
-    --background-3: 258 28% 20%;
+    --background: 256 36% 7%;
+    --background-2: 256 32% 11%;
+    --background-3: 256 28% 15%;
     --foreground: 270 40% 96%;
 
-    --card: 258 30% 16%;
+    --card: 256 30% 11%;
     --card-foreground: 270 40% 96%;
 
-    --popover: 258 32% 14%;
+    --popover: 256 32% 9%;
     --popover-foreground: 270 40% 96%;
 
-    --primary: 262 83% 76%;            /* #a78bfa 薰衣草 */
-    --primary-glow: 280 90% 85%;       /* #e9d5ff */
-    --primary-foreground: 258 40% 14%;
+    --primary: 265 89% 76%;
+    --primary-glow: 282 94% 86%;
+    --primary-foreground: 258 45% 11%;
 
-    --secondary: 258 28% 22%;
+    --secondary: 256 28% 18%;
     --secondary-foreground: 270 40% 96%;
 
-    --muted: 258 22% 24%;
-    --muted-foreground: 260 20% 70%;
+    --muted: 256 24% 18%;
+    --muted-foreground: 260 18% 68%;
 
-    --accent: 280 70% 80%;
-    --accent-foreground: 258 40% 14%;
+    --accent: 330 85% 74%;
+    --accent-foreground: 258 45% 11%;
 
-    --destructive: 350 85% 70%;
+    --destructive: 350 85% 68%;
     --destructive-foreground: 270 40% 98%;
 
-    --success: 158 65% 60%;
+    --success: 158 68% 58%;
     --warning: 38 92% 65%;
-    --rose: 350 90% 72%;
+    --rose: 348 88% 70%;
 
-    --border: 262 40% 35% / 0.25;
-    --border-strong: 262 50% 60% / 0.45;
-    --input: 258 28% 24%;
-    --ring: 262 83% 76%;
+    --border: 262 38% 42% / 0.22;
+    --border-strong: 262 55% 68% / 0.42;
+    --input: 256 26% 16%;
+    --ring: 265 89% 76%;
 
     --radius: 1rem;
 
-    --gradient-primary: linear-gradient(135deg, hsl(262 83% 70%), hsl(280 85% 78%), hsl(290 80% 82%));
-    --gradient-bg: radial-gradient(ellipse at top, hsl(270 50% 22%) 0%, hsl(258 35% 12%) 60%);
-    --gradient-card: linear-gradient(160deg, hsl(258 32% 20% / 0.9), hsl(262 30% 16% / 0.85));
-    --gradient-warm: linear-gradient(135deg, hsl(262 83% 76%), hsl(330 80% 75%));
+    --gradient-primary: linear-gradient(135deg, hsl(264 85% 68%), hsl(290 82% 72%), hsl(332 82% 72%));
+    --gradient-bg: radial-gradient(ellipse 80% 50% at 50% -10%, hsl(272 58% 20% / 0.9) 0%, hsl(256 38% 7%) 62%);
+    --gradient-card: linear-gradient(165deg, hsl(258 32% 16% / 0.88), hsl(256 34% 10% / 0.92));
+    --gradient-warm: linear-gradient(135deg, hsl(265 88% 74%), hsl(334 84% 72%));
 
-    --shadow-glow: 0 0 40px hsl(262 83% 76% / 0.35);
-    --shadow-soft: 0 12px 40px -10px hsl(258 50% 4% / 0.6);
-    --shadow-card: 0 20px 60px -15px hsl(258 60% 4% / 0.7);
+    --shadow-glow: 0 0 36px hsl(265 89% 76% / 0.32);
+    --shadow-soft: 0 12px 38px -10px hsl(258 60% 2% / 0.65);
+    --shadow-card: 0 24px 64px -16px hsl(258 70% 2% / 0.8);
   }
 }
 
@@ -60,24 +60,34 @@
   body {
     @apply bg-background text-foreground;
     background: var(--gradient-bg);
-    font-family: 'Inter', 'PingFang TC', 'Noto Sans TC', system-ui, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans TC', 'PingFang TC', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overscroll-behavior: none;
   }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-thumb { background: hsl(var(--primary) / 0.3); border-radius: 999px; }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--primary) / 0.28); border-radius: 999px; }
 }
 
 @layer components {
   .glass {
     background: var(--gradient-card);
-    backdrop-filter: blur(20px);
-    border: 1px solid hsl(var(--primary) / 0.15);
+    backdrop-filter: blur(22px);
+    border: 1px solid hsl(0 0% 100% / 0.08);
+    box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.08);
   }
   .glass-strong {
-    background: hsl(258 30% 18% / 0.85);
-    backdrop-filter: blur(24px);
-    border: 1px solid hsl(var(--primary) / 0.25);
+    background: hsl(256 32% 12% / 0.88);
+    backdrop-filter: blur(26px);
+    border: 1px solid hsl(0 0% 100% / 0.11);
+    box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.09);
+  }
+  .surface-elevated {
+    background: linear-gradient(180deg, hsl(258 30% 16% / 0.92), hsl(256 34% 10% / 0.96));
+    border: 1px solid hsl(0 0% 100% / 0.1);
+    box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.1), var(--shadow-soft);
   }
   .text-gradient {
     background: var(--gradient-primary);
@@ -91,14 +101,14 @@
   .ripple { position: relative; overflow: hidden; }
   .ripple::after {
     content: ''; position: absolute; inset: 0;
-    background: radial-gradient(circle, hsl(var(--primary-glow) / 0.5) 0%, transparent 60%);
+    background: radial-gradient(circle, hsl(var(--primary-glow) / 0.45) 0%, transparent 60%);
     opacity: 0; transform: scale(0); transition: transform .5s, opacity .5s;
     pointer-events: none;
   }
   .ripple:active::after { opacity: 1; transform: scale(2); transition: 0s; }
 
   .press { transition: transform .15s ease; }
-  .press:active { transform: scale(0.94); }
+  .press:active { transform: scale(0.95); }
 
   .hover-lift { transition: transform .3s, box-shadow .3s; }
   .hover-lift:hover { transform: translateY(-3px); box-shadow: var(--shadow-card); }
@@ -108,6 +118,9 @@
   }
   .no-scrollbar::-webkit-scrollbar { display: none; }
   .no-scrollbar { scrollbar-width: none; }
+  .scan-line {
+    animation: scanBeam 2.2s ease-in-out infinite;
+  }
 }
 
 /* ===== Keyframes 動畫系統 ===== */
@@ -141,8 +154,8 @@
   80% { transform: scale(0.98); }
 }
 @keyframes glow {
-  0%, 100% { box-shadow: 0 0 20px hsl(var(--primary) / 0.4), 0 0 40px hsl(var(--primary) / 0.2); }
-  50% { box-shadow: 0 0 40px hsl(var(--primary) / 0.7), 0 0 80px hsl(var(--primary) / 0.4); }
+  0%, 100% { box-shadow: 0 0 20px hsl(var(--primary) / 0.35), 0 0 40px hsl(var(--primary) / 0.16); }
+  50% { box-shadow: 0 0 36px hsl(var(--primary) / 0.65), 0 0 70px hsl(var(--primary) / 0.32); }
 }
 @keyframes pulseDot {
   0%, 100% { box-shadow: 0 0 0 0 hsl(var(--success) / 0.6); }
@@ -181,4 +194,13 @@
 @keyframes typing {
   0%, 60%, 100% { transform: translateY(0); opacity: .5; }
   30% { transform: translateY(-6px); opacity: 1; }
+}
+@keyframes scanBeam {
+  0%, 100% { transform: translateY(-10%); opacity: 0.35; }
+  50% { transform: translateY(230%); opacity: 0.95; }
+}
+@keyframes orbSpin {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.06); }
+  100% { transform: rotate(360deg) scale(1); }
 }

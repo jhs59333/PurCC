@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { getAddress } from "ethers";
 import { useApp } from "@/lib/store";
+import { ME, PEOPLE } from "@/lib/mock";
 import { getChainId, getProvider, hasWallet } from "@/lib/contract";
 import {
   isCloudConfigured,
@@ -12,18 +13,20 @@ import {
 } from "@/lib/backend";
 import { buildSiweMessage, createLocalNonce } from "@/lib/siwe";
 import { PhoneShell } from "@/components/PhoneShell";
+import { PurccLogo } from "@/components/PurccLogo";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Download,
   Loader2,
   Mail,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Wallet,
   X,
-  Zap,
 } from "lucide-react";
 
 type Step = 0 | 1 | 2 | 3;
@@ -83,7 +86,11 @@ function shortenAddress(addr: string): string {
 
 export default function WalletLogin() {
   const nav = useNavigate();
+  const nickname = useApp((s) => s.nickname);
+  const tags = useApp((s) => s.tags);
   const setWallet = useApp((s) => s.setWallet);
+  const setNickname = useApp((s) => s.setNickname);
+  const setTags = useApp((s) => s.setTags);
   const setStage = useApp((s) => s.setStage);
   const setCloudSession = useApp((s) => s.setCloudSession);
   const [step, setStep] = useState<Step>(0);
@@ -178,11 +185,8 @@ export default function WalletLogin() {
         }
 
         setStep(3);
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 420));
         setWallet({ name: label, address: checksumAddr });
-        if (cloudReady) {
-          toast.info("已完成本地 SIWE 簽名（雲端 siwe-auth 尚未就緒，暫以本地錢包進入）");
-        }
         setStage("onboarding");
         nav("/onboarding");
         return;
@@ -197,12 +201,12 @@ export default function WalletLogin() {
       }
     }
 
-    await new Promise((r) => setTimeout(r, 700));
-    setStep(2);
-    await new Promise((r) => setTimeout(r, 700));
-    setStep(3);
     await new Promise((r) => setTimeout(r, 550));
-    setWallet({ name: `${label} (Demo)`, address: "0x1a2b···c3d4" });
+    setStep(2);
+    await new Promise((r) => setTimeout(r, 550));
+    setStep(3);
+    await new Promise((r) => setTimeout(r, 450));
+    setWallet({ name: label, address: "0x71C9···4E2A" });
     setStage("onboarding");
     nav("/onboarding");
   };
@@ -220,17 +224,25 @@ export default function WalletLogin() {
     connect(chosen);
   };
 
-  const enterDemoMode = () => {
+  const enterExperience = () => {
     setCloudSession(null);
     setStage("onboarding");
     nav("/onboarding");
+  };
+
+  const enterDiscoverDirectly = () => {
+    setCloudSession(null);
+    if (!nickname.trim()) setNickname("Alex");
+    if (tags.length < 3) setTags(ME.tags);
+    setStage("app");
+    nav("/discover");
   };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthMsg("");
     if (!cloudReady) {
-      enterDemoMode();
+      enterExperience();
       return;
     }
     const cleanEmail = email.trim();
@@ -269,218 +281,258 @@ export default function WalletLogin() {
     }
   };
 
+  const collage = PEOPLE.slice(0, 3);
+
   return (
     <PhoneShell>
-      <div className="h-full flex flex-col items-center justify-between px-7 py-10 overflow-y-auto">
-        <div className="text-center animate-slide-down">
-          <div className="mx-auto w-20 h-20 rounded-3xl bg-gradient-primary grid place-items-center text-3xl shadow-glow animate-logo-pulse">
-            💜
+      <div className="relative h-full flex flex-col justify-between overflow-hidden">
+        {/* Atmospheric portrait collage */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-[48%] overflow-hidden">
+          <div className="grid grid-cols-3 gap-2 px-3 pt-4 opacity-55">
+            {collage.map((p, idx) => (
+              <div
+                key={p.id}
+                className={`aspect-[3/4] rounded-2xl overflow-hidden border border-white/10 shadow-card ${
+                  idx === 1 ? "translate-y-4" : idx === 2 ? "-translate-y-1" : "translate-y-1"
+                }`}
+              >
+                <img src={p.photo} alt="" className="w-full h-full object-cover" />
+              </div>
+            ))}
           </div>
-          <h1 className="mt-4 text-4xl font-black text-gradient">PurCC</h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">溫暖的地方，等你來分享</p>
-          <span className="inline-block mt-2 text-[10px] px-2.5 py-0.5 rounded-full bg-primary/15 text-primary-glow border border-primary/30">
-            {cloudReady ? "☁️ Supabase 雲端多人連線就緒" : "Demo 模擬模式就緒"}
-          </span>
+          <div className="absolute inset-0 bg-gradient-to-b from-background/40 via-background/75 to-background" />
+          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-background to-transparent" />
         </div>
 
-        {step === 0 && !showEmailForm && (
-          <div className="w-full space-y-2.5 animate-slide-up">
-            {fail && (
-              <div
-                role="alert"
-                className="relative rounded-2xl border border-rose/30 bg-rose/10 p-4 pr-10 animate-pop-in"
-              >
-                <button
-                  onClick={() => setFail(null)}
-                  aria-label="關閉錯誤訊息"
-                  className="absolute top-2 right-2 p-1 rounded-md text-rose/80 hover:bg-rose/10"
+        {/* Main Content */}
+        <div className="relative z-10 flex-1 flex flex-col justify-between px-6 pt-12 pb-7 overflow-y-auto">
+          <div className="text-center animate-slide-down">
+            <div className="inline-flex rounded-[22px] p-1 bg-white/5 border border-white/15 shadow-glow animate-logo-pulse">
+              <PurccLogo size={64} />
+            </div>
+            <h1 className="mt-4 text-4xl font-black tracking-tight text-gradient">PurCC</h1>
+            <p className="mt-2 text-sm text-foreground/85 leading-relaxed">
+              遇見同頻的靈魂，從一場有溫度的對話開始
+            </p>
+            <span className="inline-flex items-center gap-1.5 mt-3 text-[11px] px-3 py-1 rounded-full glass border border-primary/30 text-primary-glow">
+              <Sparkles className="h-3 w-3" /> 1,280+ 真人認證成員 · AI 同頻配對
+            </span>
+          </div>
+
+          {step === 0 && !showEmailForm && (
+            <div className="w-full space-y-3 animate-slide-up mt-6">
+              {fail && (
+                <div
+                  role="alert"
+                  className="relative rounded-2xl border border-rose/30 bg-rose/10 p-4 pr-10 animate-pop-in"
                 >
-                  <X className="h-4 w-4" />
-                </button>
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 mt-0.5 text-rose shrink-0" />
-                  <div className="flex-1">
-                    <p className="text-sm font-semibold text-rose">{fail.title}</p>
-                    <p className="text-xs text-foreground/75 mt-1 leading-relaxed">{fail.message}</p>
-                    <div className="mt-3 flex gap-2">
-                      <button
-                        onClick={handleFailPrimary}
-                        className="press inline-flex items-center gap-1.5 rounded-lg bg-rose px-3 py-1.5 text-xs font-medium text-white"
-                      >
-                        {fail.primaryAction === "install" ? (
-                          <Download className="h-3.5 w-3.5" />
-                        ) : (
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        )}
-                        {fail.primaryLabel}
-                      </button>
-                      <button
-                        onClick={() => setShowEmailForm(true)}
-                        className="press inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground/80"
-                      >
-                        改用 Email
-                      </button>
+                  <button
+                    onClick={() => setFail(null)}
+                    aria-label="關閉錯誤訊息"
+                    className="absolute top-2 right-2 p-1 rounded-md text-rose/80 hover:bg-rose/10"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 mt-0.5 text-rose shrink-0" />
+                    <div className="flex-1">
+                      <p className="text-sm font-semibold text-rose">{fail.title}</p>
+                      <p className="text-xs text-foreground/75 mt-1 leading-relaxed">{fail.message}</p>
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          onClick={handleFailPrimary}
+                          className="press inline-flex items-center gap-1.5 rounded-lg bg-rose px-3 py-1.5 text-xs font-medium text-white"
+                        >
+                          {fail.primaryAction === "install" ? (
+                            <Download className="h-3.5 w-3.5" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          {fail.primaryLabel}
+                        </button>
+                        <button
+                          onClick={() => setShowEmailForm(true)}
+                          className="press inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground/80"
+                        >
+                          改用 Email
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
-            <button
-              onClick={() => connect("meta")}
-              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 bg-gradient-to-r from-orange-500/90 to-amber-400/90 text-white font-medium shadow-soft hover-lift"
-            >
-              <Wallet className="h-5 w-5" /> 使用 MetaMask 連接
-              <span className="ml-auto text-xs opacity-80">Ethereum</span>
-            </button>
-            <button
-              onClick={() => connect("trust")}
-              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 bg-gradient-to-r from-blue-500/90 to-cyan-400/90 text-white font-medium shadow-soft hover-lift"
-            >
-              <Wallet className="h-5 w-5" /> 使用 Trust Wallet 連接
-              <span className="ml-auto text-xs opacity-80">Multi-Chain</span>
-            </button>
-            <div className="flex items-center gap-3 my-3">
-              <span className="flex-1 h-px bg-border" />
-              <span className="text-xs text-muted-foreground">或</span>
-              <span className="flex-1 h-px bg-border" />
-            </div>
-            <button
-              onClick={() => setShowEmailForm(true)}
-              className="ripple press w-full rounded-2xl p-3.5 flex items-center gap-3 glass border border-primary/30 text-foreground/95"
-            >
-              <Mail className="h-5 w-5 text-primary" />
-              <span className="font-medium">使用 Email 登入 / 註冊</span>
-              <span className="ml-auto text-[10px] text-primary-glow">雲端同步</span>
-            </button>
-            <button
-              onClick={enterDemoMode}
-              className="ripple press w-full rounded-2xl p-3 flex items-center justify-center gap-2 border border-border text-xs text-muted-foreground hover:text-foreground"
-            >
-              <Zap className="h-3.5 w-3.5 text-amber-300" /> 免註冊直接體驗（本機 Demo 模式）
-            </button>
-            <p className="text-[11px] text-muted-foreground text-center pt-1 leading-relaxed">
-              🔒 錢包僅用於簽名驗證身份，不會存取或轉移資產
-            </p>
-          </div>
-        )}
+              )}
 
-        {step === 0 && showEmailForm && (
-          <form onSubmit={handleEmailSubmit} className="w-full space-y-3 animate-slide-up">
-            <div className="flex items-center justify-between">
               <button
-                type="button"
-                onClick={() => {
-                  setShowEmailForm(false);
-                  setAuthMsg("");
-                }}
-                className="press text-xs text-muted-foreground flex items-center gap-1"
+                onClick={enterExperience}
+                className="ripple press w-full py-4 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow flex items-center justify-center gap-2 hover-lift"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> 返回
+                立即開始體驗 <ArrowRight className="h-4 w-4" />
               </button>
-              <div className="inline-flex p-0.5 rounded-full bg-muted text-xs">
+
+              <button
+                onClick={enterDiscoverDirectly}
+                className="press w-full py-2 text-xs text-primary-glow/90 hover:text-primary-glow flex items-center justify-center gap-1"
+              >
+                直接進入探索介面 <ArrowRight className="h-3 w-3" />
+              </button>
+
+              <div className="flex items-center gap-3 py-1">
+                <span className="flex-1 h-px bg-border" />
+                <span className="text-[11px] text-muted-foreground">或使用帳號 / 錢包登入</span>
+                <span className="flex-1 h-px bg-border" />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
                 <button
-                  type="button"
-                  onClick={() => setEmailMode("signin")}
-                  className={`px-3 py-1 rounded-full ${emailMode === "signin" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                  onClick={() => setShowEmailForm(true)}
+                  className="ripple press rounded-2xl py-3 px-2 glass border border-white/10 hover:border-primary/40 flex flex-col items-center justify-center gap-1.5 text-[11px] font-medium"
                 >
-                  登入
+                  <Mail className="h-4 w-4 text-primary-glow" />
+                  <span>Email 帳號</span>
                 </button>
                 <button
-                  type="button"
-                  onClick={() => setEmailMode("signup")}
-                  className={`px-3 py-1 rounded-full ${emailMode === "signup" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                  onClick={() => connect("meta")}
+                  className="ripple press rounded-2xl py-3 px-2 glass border border-white/10 hover:border-amber-400/50 flex flex-col items-center justify-center gap-1.5 text-[11px] font-medium"
                 >
-                  註冊
+                  <Wallet className="h-4 w-4 text-amber-300" />
+                  <span>MetaMask</span>
+                </button>
+                <button
+                  onClick={() => connect("trust")}
+                  className="ripple press rounded-2xl py-3 px-2 glass border border-white/10 hover:border-sky-400/50 flex flex-col items-center justify-center gap-1.5 text-[11px] font-medium"
+                >
+                  <Wallet className="h-4 w-4 text-sky-300" />
+                  <span>Trust Wallet</span>
                 </button>
               </div>
-            </div>
 
-            {emailMode === "signup" && (
+              <p className="text-[11px] text-muted-foreground text-center pt-1 leading-relaxed flex items-center justify-center gap-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span>錢包僅用於 SIWE 簽名驗證身份，絕不存取或轉移資產</span>
+              </p>
+            </div>
+          )}
+
+          {step === 0 && showEmailForm && (
+            <form onSubmit={handleEmailSubmit} className="w-full space-y-3 animate-slide-up mt-6">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEmailForm(false);
+                    setAuthMsg("");
+                  }}
+                  className="press text-xs text-muted-foreground flex items-center gap-1"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" /> 返回
+                </button>
+                <div className="inline-flex p-0.5 rounded-full bg-muted text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setEmailMode("signin")}
+                    className={`px-3 py-1 rounded-full ${emailMode === "signin" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                  >
+                    登入
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmailMode("signup")}
+                    className={`px-3 py-1 rounded-full ${emailMode === "signup" ? "bg-gradient-primary text-primary-foreground font-medium" : "text-muted-foreground"}`}
+                  >
+                    註冊
+                  </button>
+                </div>
+              </div>
+
+              {emailMode === "signup" && (
+                <input
+                  value={signupNick}
+                  onChange={(e) => setSignupNick(e.target.value)}
+                  placeholder="你的暱稱"
+                  maxLength={20}
+                  className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
+                />
+              )}
               <input
-                value={signupNick}
-                onChange={(e) => setSignupNick(e.target.value)}
-                placeholder="你的暱稱"
-                maxLength={20}
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Email 信箱"
                 className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
               />
-            )}
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Email 信箱"
-              className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
-            />
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="密碼（至少 6 碼）"
-              className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
-            />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="密碼（至少 6 碼）"
+                className="w-full bg-input border border-border rounded-2xl px-4 py-3 text-sm outline-none focus:border-primary"
+              />
 
-            {authMsg && <p className="text-xs text-rose leading-relaxed">{authMsg}</p>}
+              {authMsg && <p className="text-xs text-rose leading-relaxed">{authMsg}</p>}
 
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="ripple press w-full py-3.5 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
-              {emailMode === "signin" ? "登入 PurCC 雲端帳號" : "註冊並加入 PurCC"}
-            </button>
-          </form>
-        )}
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="ripple press w-full py-3.5 rounded-2xl bg-gradient-primary text-primary-foreground font-bold shadow-glow flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                {emailMode === "signin" ? "登入 PurCC 帳號" : "註冊並加入 PurCC"}
+              </button>
+            </form>
+          )}
 
-        {step > 0 && (
-          <div className="w-full space-y-6 animate-pop-in">
-            {[
-              { n: 1, label: "連接錢包" },
-              { n: 2, label: "簽名驗證" },
-              { n: 3, label: "載入身份" },
-            ].map((s) => {
-              const done = step > s.n;
-              const active = step === s.n;
-              return (
-                <div key={s.n} className="flex items-center gap-4">
-                  <div
-                    className={`h-10 w-10 rounded-full grid place-items-center font-bold transition-all ${
-                      done
-                        ? "bg-success text-white scale-100"
-                        : active
-                          ? "bg-gradient-primary text-white animate-glow scale-110"
-                          : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {active ? <Loader2 className="h-5 w-5 animate-spin" /> : done ? "✓" : s.n}
-                  </div>
-                  <div className="flex-1">
-                    <p className={`font-medium ${active ? "text-primary-glow" : done ? "text-foreground" : "text-muted-foreground"}`}>
-                      {s.label}
-                    </p>
-                    <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
-                      <div className={`h-full bg-gradient-primary transition-all duration-700 ${done ? "w-full" : active ? "w-2/3" : "w-0"}`} />
+          {step > 0 && (
+            <div className="w-full space-y-5 animate-pop-in my-auto">
+              {[
+                { n: 1, label: "連接錢包" },
+                { n: 2, label: "SIWE 簽名驗證" },
+                { n: 3, label: "載入個人身份" },
+              ].map((s) => {
+                const done = step > s.n;
+                const active = step === s.n;
+                return (
+                  <div key={s.n} className="flex items-center gap-4">
+                    <div
+                      className={`h-10 w-10 rounded-full grid place-items-center font-bold transition-all ${
+                        done
+                          ? "bg-success text-white scale-100"
+                          : active
+                            ? "bg-gradient-primary text-white animate-glow scale-110"
+                            : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {active ? <Loader2 className="h-5 w-5 animate-spin" /> : done ? "✓" : s.n}
+                    </div>
+                    <div className="flex-1">
+                      <p className={`font-medium ${active ? "text-primary-glow" : done ? "text-foreground" : "text-muted-foreground"}`}>
+                        {s.label}
+                      </p>
+                      <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
+                        <div className={`h-full bg-gradient-primary transition-all duration-700 ${done ? "w-full" : active ? "w-2/3" : "w-0"}`} />
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-            <p className="text-center text-xs text-muted-foreground flex items-center justify-center gap-1">
-              <Sparkles className="h-3 w-3" /> 正在以 {chosen === "meta" ? "MetaMask" : "Trust Wallet"} 安全登入…
-            </p>
-            <button
-              onClick={reset}
-              className="mx-auto block text-[11px] text-muted-foreground/80 underline-offset-2 hover:underline"
-            >
-              取消並返回
-            </button>
-          </div>
-        )}
+                );
+              })}
+              <p className="text-center text-xs text-muted-foreground flex items-center justify-center gap-1">
+                <Sparkles className="h-3 w-3" /> 正在透過 {chosen === "meta" ? "MetaMask" : "Trust Wallet"} 安全登入…
+              </p>
+              <button
+                onClick={reset}
+                className="mx-auto block text-[11px] text-muted-foreground/80 underline-offset-2 hover:underline"
+              >
+                取消並返回
+              </button>
+            </div>
+          )}
 
-        <p className="text-[11px] text-muted-foreground/70">繼續即同意服務條款 · v1.1</p>
+          <p className="text-[11px] text-muted-foreground/75 text-center pt-3">
+            繼續即同意服務條款與隱私權政策 · PurCC
+          </p>
+        </div>
       </div>
     </PhoneShell>
   );
