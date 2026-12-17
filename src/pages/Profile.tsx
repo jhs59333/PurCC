@@ -269,29 +269,12 @@ export default function Profile() {
   const bindWalletWithSiwe = async () => {
     if (authMode !== "supabase" || !isCloudConfigured()) {
       setBindingWallet(true);
-      if (hasWallet()) {
-        try {
-          const provider = await getProvider();
-          const accounts = (await provider.send("eth_requestAccounts", [])) as string[];
-          if (accounts?.[0]) {
-            const addr = getAddress(accounts[0]);
-            setWallet({ name: "MetaMask", address: addr });
-            toast.success(t(`已連接錢包 ${shortWalletAddress(addr)}`, `Connected ${shortWalletAddress(addr)}`));
-            setBindingWallet(false);
-            return;
-          }
-        } catch {
-          toast.error(t("已取消錢包連接", "Wallet connection cancelled"));
-          setBindingWallet(false);
-          return;
-        }
-      }
       window.setTimeout(() => {
         const nextAddr = wallet?.address === "0x71C9···4E2A" ? "0x94F2···8B1C" : "0x71C9···4E2A";
         setWallet({ name: "MetaMask", address: nextAddr });
         setBindingWallet(false);
         toast.success(t(`已連接 Web3 錢包 ${nextAddr}`, `Connected wallet ${nextAddr}`));
-      }, 450);
+      }, 360);
       return;
     }
     if (!hasWallet()) {

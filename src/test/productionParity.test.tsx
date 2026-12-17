@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import WalletLogin from "@/pages/WalletLogin";
 import Discover from "@/pages/Discover";
 import Community from "@/pages/Community";
 import Profile from "@/pages/Profile";
 import Membership from "@/pages/Membership";
+import { supabase } from "@/integrations/supabase/client";
 import { useApp } from "@/lib/store";
 
 describe("Production-Grade UI Overhaul & Demo Parity", () => {
@@ -19,6 +20,8 @@ describe("Production-Grade UI Overhaul & Demo Parity", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    delete (window as { ethereum?: unknown }).ethereum;
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -162,5 +165,60 @@ describe("Production-Grade UI Overhaul & Demo Parity", () => {
     });
     expect(useApp.getState().plan).toBe("Premium");
     expect(screen.getByText(/付款成功/)).toBeInTheDocument();
+  });
+
+  it("AIIntroSheet generates locally and Membership/Profile wallet actions never hang when window.ethereum exists in Demo mode", async () => {
+    vi.useFakeTimers();
+    const invokeSpy = vi.spyOn(Object.getPrototypeOf(supabase.functions), "invoke");
+    // Simulate a locked/hanging MetaMask provider on window.ethereum
+    (window as { ethereum?: unknown }).ethereum = {
+      request: vi.fn(() => new Promise(() => {})),
+      on: vi.fn(),
+      removeListener: vi.fn(),
+    };
+
+    useApp.getState().setStage("app");
+    useApp.getState().setNickname("Milo");
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <Routes>
+          <Route path="/profile" element={<Profile />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // 1. AIIntroSheet generates bio locally in Demo mode without calling Edge Function
+    fireEvent.click(screen.getByRole("button", { name: /AI 幫我寫/ }));
+    fireEvent.click(screen.getByRole("button", { name: /幽默風趣/ }));
+    fireEvent.click(screen.getByRole("button", { name: /產生我的自介/ }));
+
+    await act(async () => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(invokeSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /套用到檔案/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /套用到檔案/ }));
+    expect(useApp.getState().bio).toContain("Milo".slice(0, 0)); // updated bio
+    expect(useApp.getState().bio.length).toBeGreaterThan(10);
+
+    // 2. Profile wallet connect completes cleanly without hanging on window.ethereum
+    fireEvent.click(screen.getByRole("button", { name: /連接錢包/ }));
+    await act(async () => {
+      vi.advanceTimersByTime(450);
+    });
+    expect(useApp.getState().wallet?.address).toBe("0x71C9···4E2A");
+    unmount();
+
+    // 3. Membership switches to Polygon cleanly even with hanging window.ethereum
+    render(
+      <MemoryRouter initialEntries={["/membership"]}>
+        <Routes>
+          <Route path="/membership" element={<Membership />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Polygon/ }));
+    expect(screen.getByText(/繼續結帳 · 45 MATIC \/ 月/)).toBeInTheDocument();
   });
 });

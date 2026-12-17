@@ -70,12 +70,12 @@ export default function Membership() {
 
   // 偵測錢包鏈
   useEffect(() => {
-    if (!hasWallet()) return;
+    if (authMode !== "supabase" || !hasWallet()) return;
     getChainId().then(setChainId).catch(() => {});
     const handler = (hex: string) => setChainId(parseInt(hex, 16));
     window.ethereum?.on?.("chainChanged", handler);
     return () => window.ethereum?.removeListener?.("chainChanged", handler);
-  }, []);
+  }, [authMode]);
 
   // 報價（鏈/方案/週期變動時）
   useEffect(() => {
@@ -128,7 +128,7 @@ export default function Membership() {
   }, [wallet?.address, contractAddr, chainId, setPlan, pushNotification]);
 
   const handleSelectChain = (id: number) => {
-    if (!hasWallet()) {
+    if (authMode !== "supabase" || !hasWallet() || !MEMBERSHIP_CONTRACTS[id]) {
       setChainId(id);
       return;
     }
