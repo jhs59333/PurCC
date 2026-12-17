@@ -94,10 +94,17 @@ async function createSupabaseCapsuleStore(): Promise<UnlockCapsuleStore> {
         };
       };
       from: (table: string) => {
-        select: (cols: string) => {
+        select: (
+          cols: string,
+          opts?: { count?: "exact" | "planned" | "estimated"; head?: boolean },
+        ) => {
           eq: (col: string, v: string) => {
             maybeSingle: () => Promise<{
               data: Record<string, unknown> | null;
+              error: { message: string } | null;
+            }>;
+            eq: (col2: string, v2: string) => Promise<{
+              count: number | null;
               error: { message: string } | null;
             }>;
             limit: (n: number) => Promise<{
@@ -149,20 +156,21 @@ async function createSupabaseCapsuleStore(): Promise<UnlockCapsuleStore> {
       };
     },
     async getMatchUserTurnCounts(matchId, userA, userB) {
-      const { data, error } = await admin
-        .from("messages")
-        .select("sender_id")
-        .eq("match_id", matchId)
-        .limit(1000);
-      if (error) throw new Error(error.message);
-
-      let countA = 0;
-      let countB = 0;
-      for (const row of data ?? []) {
-        if (row.sender_id === userA) countA++;
-        else if (row.sender_id === userB) countB++;
-      }
-      return { countA, countB };
+      const [resA, resB] = await Promise.all([
+        admin
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("match_id", matchId)
+          .eq("sender_id", userA),
+        admin
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("match_id", matchId)
+          .eq("sender_id", userB),
+      ]);
+      if (resA.error) throw new Error(resA.error.message);
+      if (resB.error) throw new Error(resB.error.message);
+      return { countA: resA.count ?? 0, countB: resB.count ?? 0 };
     },
     async markCapsuleUnlocked(capsuleId, unlockedAtIso) {
       const { error } = await admin

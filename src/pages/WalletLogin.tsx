@@ -5,6 +5,7 @@ import { useApp } from "@/lib/store";
 import { ME, PEOPLE } from "@/lib/mock";
 import { getChainId, getProvider, hasWallet } from "@/lib/contract";
 import {
+  fetchCloudProfile,
   isCloudConfigured,
   requestSiweNonce,
   signInWithEmail,
@@ -156,6 +157,7 @@ export default function WalletLogin() {
             cloudSiweActive = true;
           } catch {
             cloudSiweActive = false;
+            toast.warning("雲端 SIWE 暫時無法連線，改以本地錢包簽名進入");
           }
         }
 
@@ -180,7 +182,13 @@ export default function WalletLogin() {
           });
           setStep(3);
           setWallet({ name: label, address: verified.walletAddress });
+          const profile = await fetchCloudProfile(verified.userId).catch(() => null);
+          const hasSetup = Boolean(
+            profile?.nickname && (profile.tags?.length ?? 0) >= 3,
+          );
           toast.success(`SIWE 驗證成功：${shortenAddress(verified.walletAddress)}`);
+          setStage(hasSetup ? "app" : "onboarding");
+          nav(hasSetup ? "/discover" : "/onboarding");
           return;
         }
 

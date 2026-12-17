@@ -809,6 +809,7 @@ export function mapMessageRow(row: Tables<"messages">, myUserId: string): ChatMs
     loved: row.loved,
     audioDataUrl: row.audio_url ?? undefined,
     audioSec: row.audio_sec ?? undefined,
+    imageUrl: row.image_url ?? undefined,
     postQuote: quote,
     cardPayload: parseCardPayload(row.card_payload, row.sender_id, myUserId),
     read: !!row.read_at,
@@ -891,6 +892,7 @@ export async function sendCloudMessage(
     content: string;
     audioUrl?: string;
     audioSec?: number;
+    imageUrl?: string;
     postQuote?: PostQuote;
     cardPayload?: IcebreakerCardPayload;
   },
@@ -903,6 +905,7 @@ export async function sendCloudMessage(
       content: payload.content,
       audio_url: payload.audioUrl ?? null,
       audio_sec: payload.audioSec ?? null,
+      image_url: payload.imageUrl ?? null,
       post_quote: (payload.postQuote as unknown as Json) ?? null,
       card_payload: (payload.cardPayload as unknown as Json) ?? null,
     })
@@ -1295,7 +1298,7 @@ export async function requestSiweNonce(params?: {
     },
   });
   if (error) {
-    throw new Error(error.message || "無法取得 SIWE Nonce");
+    throw new Error(await extractFunctionErrorMessage(error, "無法取得 SIWE Nonce"));
   }
   const res = data as Partial<SiweNonceResponse> & { error?: string };
   if (!res?.nonce || !res.issuedAt || !res.expiresAt) {
@@ -1327,7 +1330,7 @@ export async function verifySiweAndAuth(params: {
     },
   });
   if (error) {
-    throw new Error(error.message || "SIWE 簽名驗證失敗");
+    throw new Error(await extractFunctionErrorMessage(error, "SIWE 簽名驗證失敗"));
   }
 
   const res = data as {
@@ -1384,7 +1387,7 @@ export async function verifyCloudMembership(params: {
     },
   });
   if (error) {
-    throw new Error(error.message || "鏈上會員驗算失敗");
+    throw new Error(await extractFunctionErrorMessage(error, "鏈上會員驗算失敗"));
   }
   const res = data as Partial<VerifyMembershipResult> & { error?: string };
   if (!res?.verified || !res.plan || !res.walletAddress) {

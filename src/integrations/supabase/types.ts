@@ -218,6 +218,7 @@ export type Database = {
           content: string
           created_at: string
           id: string
+          image_url: string | null
           loved: boolean
           match_id: string
           post_quote: Json | null
@@ -232,6 +233,7 @@ export type Database = {
           content: string
           created_at?: string
           id?: string
+          image_url?: string | null
           loved?: boolean
           match_id: string
           post_quote?: Json | null
@@ -245,6 +247,7 @@ export type Database = {
           content?: string
           created_at?: string
           id?: string
+          image_url?: string | null
           loved?: boolean
           match_id?: string
           post_quote?: Json | null

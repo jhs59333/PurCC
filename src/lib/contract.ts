@@ -48,7 +48,7 @@ export const SUPPORTED_CHAINS: Record<number, ChainInfo> = {
   },
   11155111: {
     chainId: 11155111, hexId: "0xaa36a7", name: "Sepolia", symbol: "ETH",
-    rpcUrl: "https://rpc.sepolia.org", explorer: "https://sepolia.etherscan.io",
+    rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com", explorer: "https://sepolia.etherscan.io",
     testnet: true,
   },
 };
@@ -65,9 +65,15 @@ export const TIER_NAME: Record<Tier, "Free" | "Basic" | "Premium"> = {
   0: "Free", 1: "Basic", 2: "Premium",
 };
 
+export interface EthereumProvider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+  on?: (event: string, listener: (arg: string) => void) => void;
+  removeListener?: (event: string, listener: (arg: string) => void) => void;
+}
+
 declare global {
   interface Window {
-    ethereum?: any;
+    ethereum?: EthereumProvider;
   }
 }
 
@@ -90,13 +96,14 @@ export async function switchChain(chainId: number) {
   const info = SUPPORTED_CHAINS[chainId];
   if (!info) throw new Error("UNSUPPORTED_CHAIN");
   try {
-    await window.ethereum.request({
+    await window.ethereum!.request({
       method: "wallet_switchEthereumChain",
       params: [{ chainId: info.hexId }],
     });
-  } catch (err: any) {
-    if (err?.code === 4902) {
-      await window.ethereum.request({
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 4902) {
+      await window.ethereum!.request({
         method: "wallet_addEthereumChain",
         params: [{
           chainId: info.hexId,
@@ -170,13 +177,18 @@ export async function listenSubscribed(
     const contract = new Contract(addr, MEMBERSHIP_ABI, provider);
     // 用 indexed user 過濾，僅監聽自己的事件
     const filter = contract.filters.Subscribed(userAddr);
+type ContractEventPayload = {
+  log?: { transactionHash?: string };
+  transactionHash?: string;
+};
+
     const handler = (
       user: string,
       tier: bigint,
       monthsAdded: bigint,
       newExpiresAt: bigint,
       paid: bigint,
-      ev: any,
+      ev: ContractEventPayload,
     ) => {
       cb({
         user,
@@ -189,7 +201,7 @@ export async function listenSubscribed(
     };
     contract.on(filter, handler);
     return () => {
-      try { contract.off(filter, handler); } catch {}
+      try { contract.off(filter, handler); } catch { /* ignore */ }
     };
   } catch {
     return () => {};

@@ -33,7 +33,11 @@ export function useDiscoverTuning() {
   });
 
   useEffect(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(tuning)); } catch {}
+    try {
+      localStorage.setItem(KEY, JSON.stringify(tuning));
+    } catch {
+      /* ignore */
+    }
   }, [tuning]);
 
   const update = <K extends keyof DiscoverTuning>(k: K, v: DiscoverTuning[K]) =>

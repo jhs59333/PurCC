@@ -311,10 +311,15 @@ async function createSupabaseAdminStore(): Promise<SiweAdminStore> {
         return { userId: data.user.id, email: data.user.email ?? email };
       }
 
-      const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
-      const matched = listed.data?.users.find(
-        (u) => u.email?.toLowerCase() === email.toLowerCase(),
-      );
+      let matched: { id: string; email?: string } | undefined;
+      for (let page = 1; page <= 50; page++) {
+        const listed = await admin.auth.admin.listUsers({ page, perPage: 200 });
+        const users = listed.data?.users ?? [];
+        matched = users.find(
+          (u) => u.email?.toLowerCase() === email.toLowerCase(),
+        );
+        if (matched || users.length < 200) break;
+      }
       if (!matched) {
         throw new Error(error?.message || "Failed to provision wallet auth user");
       }
@@ -429,8 +434,22 @@ export async function handleSiweAuth(req: Request, deps: SiweAuthDeps = {}): Pro
     .split(",")
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean);
-  const allowedDomains = deps.allowedDomains?.map((d) => d.toLowerCase()) ?? envDomains;
-  if (allowedDomains.length > 0 && !allowedDomains.includes(parsed.domain.toLowerCase())) {
+  const DEFAULT_ALLOWED_SIWE_DOMAINS = [
+    "purcc.app",
+    "jhs59333.github.io",
+    "localhost",
+    "127.0.0.1",
+  ];
+  const normalizeDomainHost = (domain: string) =>
+    domain.trim().toLowerCase().replace(/:\d+$/, "");
+  const allowedHosts = (
+    deps.allowedDomains?.length
+      ? deps.allowedDomains
+      : envDomains.length
+        ? envDomains
+        : DEFAULT_ALLOWED_SIWE_DOMAINS
+  ).map(normalizeDomainHost);
+  if (!allowedHosts.includes(normalizeDomainHost(parsed.domain))) {
     return jsonResponse({ error: "SIWE domain not allowed" }, 403);
   }
 

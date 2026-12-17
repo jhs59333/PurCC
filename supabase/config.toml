@@ -1,1 +1,10 @@
 project_id = "olkzkweqyoilxagqwkjm"
+
+[functions.siwe-auth]
+verify_jwt = false
+
+[functions.generate-reply]
+verify_jwt = false
+
+[functions.generate-intro]
+verify_jwt = false

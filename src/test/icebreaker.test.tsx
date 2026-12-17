@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Chat from "@/pages/Chat";
 import { SyncIcebreakerCard } from "@/components/SyncIcebreakerCard";
@@ -111,7 +111,9 @@ describe("Unified Sync Icebreaker Card Protocol (Zero-Msg, Blind 1/3, Blind 5 Re
     );
 
     // Send 2nd Blind message -> blindMessagesCount === 2 -> triggers blind_3 card
-    useApp.getState().addMessage("p9", { text: "第 2 句 Blind", mine: true });
+    act(() => {
+      useApp.getState().addMessage("p9", { text: "第 2 句 Blind", mine: true });
+    });
     rerender(
       <MemoryRouter initialEntries={["/chat/p9"]}>
         <Routes>
@@ -124,8 +126,10 @@ describe("Unified Sync Icebreaker Card Protocol (Zero-Msg, Blind 1/3, Blind 5 Re
     expect(blind3).toBeInTheDocument();
 
     // Send messages 3, 4 via store, then send 5th through Chat UI input to open BlindRevealModal
-    useApp.getState().addMessage("p9", { text: "第 3 句", mine: true });
-    useApp.getState().addMessage("p9", { text: "第 4 句", mine: true });
+    act(() => {
+      useApp.getState().addMessage("p9", { text: "第 3 句", mine: true });
+      useApp.getState().addMessage("p9", { text: "第 4 句", mine: true });
+    });
 
     const input = screen.getByPlaceholderText("說點什麼…");
     fireEvent.change(input, { target: { value: "第 5 句解鎖！✨" } });

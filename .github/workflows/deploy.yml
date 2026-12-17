@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run typecheck & lint
+        run: npx tsc -p tsconfig.app.json --noEmit && npm run lint
+
       - name: Run unit tests
         run: npm run test
 
@@ -54,3 +57,29 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  deploy-supabase:
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' && secrets.SUPABASE_ACCESS_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link & Push Migrations + Edge Functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase link --project-ref olkzkweqyoilxagqwkjm
+          supabase db push
+          supabase functions deploy siwe-auth --no-verify-jwt
+          supabase functions deploy generate-reply --no-verify-jwt
+          supabase functions deploy generate-intro --no-verify-jwt
+          supabase functions deploy verify-membership
+          supabase functions deploy verify-liveness
+          supabase functions deploy unlock-media-capsule

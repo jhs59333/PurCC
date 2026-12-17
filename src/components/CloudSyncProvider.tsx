@@ -110,19 +110,43 @@ export function CloudSyncProvider() {
   const privacy = useApp((s) => s.privacy);
   const localChatActivity = useApp((s) => s.localChatActivity);
   const presenceRef = useRef<ReturnType<typeof subscribeToPresenceChannel> | null>(null);
+  const inFlightSyncRef = useRef<string | null>(null);
+  const lastSyncedRef = useRef<{ userId: string; at: number } | null>(null);
 
   useEffect(() => {
     if (!isCloudConfigured()) return;
 
     let mounted = true;
+    const triggerSync = (userId: string, email: string) => {
+      const now = Date.now();
+      if (inFlightSyncRef.current === userId) return;
+      if (
+        lastSyncedRef.current &&
+        lastSyncedRef.current.userId === userId &&
+        now - lastSyncedRef.current.at < 2000
+      ) {
+        return;
+      }
+      inFlightSyncRef.current = userId;
+      syncAllForUser(userId, email)
+        .then(() => {
+          lastSyncedRef.current = { userId, at: Date.now() };
+        })
+        .catch((e) => console.warn("Initial cloud sync warning:", e))
+        .finally(() => {
+          if (inFlightSyncRef.current === userId) {
+            inFlightSyncRef.current = null;
+          }
+        });
+    };
+
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
       const user = data.session?.user;
       if (user) {
-        syncAllForUser(user.id, user.email ?? "").catch((e) =>
-          console.warn("Initial cloud sync warning:", e),
-        );
+        triggerSync(user.id, user.email ?? "");
       } else if (useApp.getState().authMode === "supabase") {
+        lastSyncedRef.current = null;
         useApp.getState().setCloudSession(null);
       }
     });
@@ -130,10 +154,9 @@ export function CloudSyncProvider() {
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       const user = session?.user;
       if (user) {
-        syncAllForUser(user.id, user.email ?? "").catch((e) =>
-          console.warn("Auth cloud sync warning:", e),
-        );
+        triggerSync(user.id, user.email ?? "");
       } else if (useApp.getState().authMode === "supabase") {
+        lastSyncedRef.current = null;
         useApp.getState().setCloudSession(null);
       }
     });

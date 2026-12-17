@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLang, useT, useTx } from "@/lib/i18n";
 import { computeQuizResonance, computeVibeBreakdown } from "@/lib/matching";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
+import { ensureCloudMatch, recordCloudSwipe } from "@/lib/backend";
+import { toast } from "sonner";
 import { PhoneShell } from "@/components/PhoneShell";
 import { ME, PEOPLE } from "@/lib/mock";
 import { mergePeople, useApp } from "@/lib/store";
@@ -27,6 +29,8 @@ export default function PersonProfile() {
   const { id } = useParams();
   const nav = useNavigate();
   const {
+    authMode,
+    cloudUserId,
     mbti,
     city,
     tags: myTags,
@@ -35,6 +39,8 @@ export default function PersonProfile() {
     matches,
     cloudPeople,
     quizAnswers,
+    recordSwipe,
+    setMatchId,
   } = useApp();
 
   const person = mergePeople(cloudPeople).find((p) => p.id === id) ?? PEOPLE[0];
@@ -44,6 +50,7 @@ export default function PersonProfile() {
   const photos = person.photos && person.photos.length > 0 ? person.photos : [person.photo];
   const [photoIdx, setPhotoIdx] = useState(0);
   const [playingVoice, setPlayingVoice] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
 
   useEffect(() => {
     setPhotoIdx(0);
@@ -79,6 +86,30 @@ export default function PersonProfile() {
     } else {
       setPhotoIdx((cur) => (cur + 1) % photos.length);
     }
+  };
+
+  const handleOpenChat = async () => {
+    if (!match) {
+      if (authMode === "supabase" && cloudUserId && !person.id.startsWith("p")) {
+        setOpeningChat(true);
+        try {
+          await recordCloudSwipe(cloudUserId, person.id, "like", "normal");
+          const cloudMatchId = await ensureCloudMatch(cloudUserId, person.id, { mode: "normal" });
+          recordSwipe(person.id, "like", { forceMatch: true });
+          if (cloudMatchId) {
+            setMatchId(person.id, cloudMatchId);
+          }
+        } catch {
+          toast.error(t("建立配對失敗，請稍後再試", "Could not create match"));
+          return;
+        } finally {
+          setOpeningChat(false);
+        }
+      } else {
+        recordSwipe(person.id, "like", { forceMatch: true });
+      }
+    }
+    nav(`/chat/${person.id}`);
   };
 
   return (
@@ -285,12 +316,15 @@ export default function PersonProfile() {
             </div>
           </div>
 
-          <Link
-            to={`/chat/${person.id}`}
-            className="press flex items-center justify-center gap-2 h-12 rounded-full bg-gradient-primary text-primary-foreground font-medium shadow-glow"
+          <button
+            type="button"
+            disabled={openingChat}
+            onClick={() => void handleOpenChat()}
+            className="press w-full flex items-center justify-center gap-2 h-12 rounded-full bg-gradient-primary text-primary-foreground font-medium shadow-glow disabled:opacity-60"
           >
-            <MessageCircle className="h-4 w-4" /> {tx("傳送訊息")}
-          </Link>
+            <MessageCircle className="h-4 w-4" />{" "}
+            {match ? tx("傳送訊息") : t("喜歡並傳送訊息", "Like & Message")}
+          </button>
         </div>
       </div>
     </PhoneShell>

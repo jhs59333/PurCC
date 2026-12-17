@@ -103,6 +103,7 @@ export default function Profile() {
     verified,
     verifiedAt,
     trust,
+    setNickname,
     setMbti,
     setCity,
     setTags,
@@ -167,7 +168,13 @@ export default function Profile() {
 
   const handleToggleEdit = () => {
     if (editing) {
-      syncProfilePatch({ bio, tags, mbti: effectiveMbti, city: effectiveCity });
+      syncProfilePatch({
+        nickname: nickname.trim() || "PurCCer",
+        bio,
+        tags,
+        mbti: effectiveMbti,
+        city: effectiveCity,
+      });
     }
     setEditing(!editing);
   };
@@ -577,6 +584,22 @@ export default function Profile() {
 
           {/* 自介 + 標籤 */}
           <div className="rounded-2xl glass border border-border p-4 space-y-3">
+            {editing && (
+              <div>
+                <label className="text-xs text-muted-foreground block mb-1">
+                  {t("暱稱", "Nickname")}
+                </label>
+                <input
+                  type="text"
+                  aria-label={t("暱稱", "Nickname")}
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  placeholder={t("輸入你的暱稱", "Enter your nickname")}
+                  maxLength={20}
+                  className="w-full bg-input rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
+            )}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <p className="text-xs text-muted-foreground">{t("自我介紹", "About me")}</p>

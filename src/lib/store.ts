@@ -959,6 +959,7 @@ export const useApp = create<State>()(
               ...cur,
               expiresAt: event.match.expiresAt,
               extended: event.match.extended,
+              capsuleRescued: event.match.capsuleRescued ?? cur.capsuleRescued,
               isBlind: event.match.isBlind,
               blindMessagesCount: event.match.blindMessagesCount,
               mode: event.match.mode,

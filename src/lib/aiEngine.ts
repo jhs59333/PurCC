@@ -43,6 +43,7 @@ function txStr(s: string, lang: "zh" | "en"): string {
 
 export const EDGE_COOLDOWN_MS = 30_000;
 export const DEFAULT_EDGE_TIMEOUT_MS = 3200;
+export const SIMULATION_EDGE_TIMEOUT_MS = 5000;
 
 let edgeCircuitOpenUntil = 0;
 let edgeHalfOpenProbeInFlight = false;
@@ -733,6 +734,7 @@ export async function generateAgentSimulation(args: {
       lang,
     },
     {
+      timeoutMs: SIMULATION_EDGE_TIMEOUT_MS,
       validate: (data) =>
         sanitizeSimTurns(data.turns).length >= 2 &&
         typeof data.opener === "string" &&
@@ -1217,4 +1219,138 @@ export function getActiveIcebreakerContext(args: {
     return "zero_msg";
   }
   return null;
+}
+
+export type ProfileIntroResult = {
+  oneLiner: string;
+  bio: string;
+  topics: string[];
+  source: "edge" | "local";
+};
+
+function buildLocalProfileIntro(args: {
+  nickname: string;
+  tags: string[];
+  toneIdx: number;
+  activities: string;
+  lookingFor: string;
+  about: string;
+  lang: "zh" | "en";
+  variant: number;
+}): ProfileIntroResult {
+  const { nickname, tags, toneIdx, activities, lookingFor, about, lang, variant } = args;
+  const name = nickname.trim() || (lang === "en" ? "PurCCer" : "我");
+  const primary = tags[0] ?? (lang === "en" ? "Coffee" : "咖啡控");
+  const secondary = tags[1] ?? (lang === "en" ? "Travel" : "散步");
+  const third = tags[2] ?? (lang === "en" ? "Music" : "音樂");
+  const actText = activities.trim();
+  const lookText = lookingFor.trim();
+  const aboutText = about.trim();
+
+  if (lang === "en") {
+    const openers = [
+      `${name} · Chasing warm moments over ${primary} & ${secondary}`,
+      `${name} · Powered by ${primary}, good playlists & spontaneous laughs`,
+      `${name} · Collecting quiet magic in ${primary} and ${secondary}`,
+      `${name} · Always down for ${primary}, ${third} & sunny weekend plans`,
+    ];
+    const toneBody = [
+      `Slow to rush, fast to care. ${aboutText || `Most weekends you'll find me immersed in ${actText || `${primary} and ${secondary}`}.`}`,
+      `Half serious, half spontaneous — ${aboutText || `I never say no to ${actText || `${primary} runs`} or good banter.`}`,
+      `${aboutText || `Drawn to small details, late-night ${third}, and unhurried conversations over ${actText || primary}.`}`,
+      `${aboutText || `Always bringing upbeat energy to ${actText || `${secondary} adventures`} and discovering new spots.`}`,
+    ];
+    const closing = lookText
+      ? `Looking to meet someone who shares ${lookText}.`
+      : `Let's start with something easy and see where our vibe goes.`;
+    return {
+      oneLiner: openers[(toneIdx + variant) % openers.length],
+      bio: `${toneBody[toneIdx % toneBody.length]}\n${closing}`,
+      topics: [
+        `Favorite ritual around ${primary}`,
+        `Best spontaneous ${secondary} memory`,
+        actText ? `Must-try tips for ${actText}` : `What song is on your repeat list lately?`,
+      ],
+      source: "local",
+    };
+  }
+
+  const openers = [
+    `${name} · 用一杯${primary}的時間，慢慢認識同頻的你`,
+    `${name} · 擅長把${secondary}日常過成有笑聲的小冒險`,
+    `${name} · 喜歡安靜質感生活，在${primary}與${third}裡找靈感`,
+    `${name} · 隨時準備出發，想找一起分享${secondary}太陽的夥伴`,
+  ];
+  const toneBodies = [
+    aboutText || `平常喜歡在${actText || `${primary}與${secondary}`}裡沉澱步調，重視相處時自在舒服的感覺。`,
+    aboutText || `帶一點反差萌的幽默感，${actText || `約我去${primary}或${secondary}`}幾乎不會被我拒絕。`,
+    aboutText || `對${third}和細微的生活光影很有感，相信好的對話比熱鬧的場合更讓人心動。`,
+    aboutText || `行動力滿點的樂觀派，${actText || `週末最常在${secondary}與${primary}的路上`}。`,
+  ];
+  const closing = lookText
+    ? `希望遇見「${lookText}」的你，一起聊聊日常裡的小驚喜。`
+    : `不急著定義關係，先從一句剛好的問候開始同頻吧 ✨`;
+
+  const rotatedBody =
+    variant % 2 === 1
+      ? `${toneBodies[toneIdx % toneBodies.length]}\n${closing}`
+      : `${toneBodies[toneIdx % toneBodies.length]} ${closing}`;
+
+  return {
+    oneLiner: openers[(toneIdx + variant) % openers.length],
+    bio: rotatedBody,
+    topics: [
+      `最近讓你覺得超值得的「${primary}」口袋名單`,
+      actText
+        ? `關於「${actText}」你有什麼私房推薦？`
+        : `如果週末臨時有半天放空，你會想安排「${secondary}」嗎？`,
+      `最近單曲循環的歌，或是最想分享的一張照片`,
+    ],
+    source: "local",
+  };
+}
+
+export async function generateProfileIntro(args: {
+  nickname: string;
+  tags: string[];
+  toneIdx: number;
+  toneLabel: string;
+  activities: string;
+  lookingFor: string;
+  about: string;
+  lang: "zh" | "en";
+  variant: number;
+  allowEdge?: boolean;
+}): Promise<ProfileIntroResult> {
+  if (args.allowEdge) {
+    const edge = await invokeEdgeWithTimeout<Omit<ProfileIntroResult, "source">>(
+      "generate-intro",
+      {
+        nickname: args.nickname,
+        tags: args.tags,
+        tone: args.toneLabel,
+        lang: args.lang,
+        activities: args.activities,
+        lookingFor: args.lookingFor,
+        about: args.about,
+      },
+      {
+        validate: (data) =>
+          typeof data.bio === "string" &&
+          data.bio.trim().length > 0 &&
+          typeof data.oneLiner === "string",
+      },
+    );
+    if (edge) {
+      return {
+        oneLiner: edge.oneLiner.trim(),
+        bio: edge.bio.trim(),
+        topics: Array.isArray(edge.topics)
+          ? edge.topics.filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
+          : [],
+        source: "edge",
+      };
+    }
+  }
+  return buildLocalProfileIntro(args);
 }

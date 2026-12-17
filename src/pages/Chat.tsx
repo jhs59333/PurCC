@@ -502,8 +502,31 @@ export default function Chat() {
   }, [person, myTags, lang, coachStage, soulProfile]);
 
   useEffect(() => {
-    loadSuggestions();
-  }, [loadSuggestions, msgs.length]);
+    let cancelled = false;
+    const run = async () => {
+      setAiLoading(true);
+      const state = useApp.getState();
+      const currentMsgs = state.messagesByPerson[person.id] ?? [];
+      const currentMatch = state.matches.find((m) => m.personId === person.id) ?? null;
+      const res = await generateChatSuggestions({
+        person,
+        myTags,
+        messages: currentMsgs,
+        lang,
+        stage: coachStage,
+        soulProfile,
+        match: currentMatch,
+      });
+      if (cancelled || !mountedRef.current) return;
+      setAiItems(res.items);
+      setAiSource(res.source);
+      setAiLoading(false);
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [person, myTags, lang, coachStage, soulProfile, msgs.length]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" });
@@ -536,7 +559,9 @@ export default function Chat() {
       const res = rescueMatchWithCapsule(person.id);
       if (res.rescued) {
         if (isCloudPartner && cloudMatchId && res.newExpiresAt) {
-          extendCloudMatch(cloudMatchId, res.newExpiresAt).catch(() => {});
+          extendCloudMatch(cloudMatchId, res.newExpiresAt).catch(() => {
+            toast.warning(t("雲端延長狀態同步失敗，稍後將重試", "Cloud extend sync failed"));
+          });
         }
         toast.success(
           t(
@@ -573,18 +598,15 @@ export default function Chat() {
           content: trimmed,
           audioUrl: extra?.audioDataUrl,
           audioSec: extra?.audioSec,
+          imageUrl: extra?.imageUrl,
           postQuote: quoteToSend,
         });
         if (sent) {
           upsertCloudMessage(person.id, sent, true);
         } else {
-          addMessage(person.id, {
-            text: trimmed,
-            mine: true,
-            audioDataUrl: extra?.audioDataUrl,
-            audioSec: extra?.audioSec,
-            postQuote: quoteToSend,
-          });
+          if (!extra?.audioDataUrl && !extra?.imageUrl) setText(trimmed);
+          toast.error(t("雲端訊息傳送失敗，請檢查網路後重試", "Failed to send cloud message"));
+          return;
         }
       }
       if (match?.isBlind && prevBlindCount === 4) {
@@ -791,7 +813,11 @@ export default function Chat() {
     if (ok) {
       if (isCloudPartner && cloudMatchId) {
         const updated = useApp.getState().matches.find((m) => m.personId === person.id);
-        if (updated) extendCloudMatch(cloudMatchId, updated.expiresAt).catch(() => {});
+        if (updated) {
+          extendCloudMatch(cloudMatchId, updated.expiresAt).catch(() => {
+            toast.warning(t("延長時間已套用於本機，但雲端同步失敗", "Cloud extend sync failed"));
+          });
+        }
       }
       toast.success(t("已為你們延長 24 小時配對時間 ✨", "Extended match by 24 hours ✨"));
     } else {
@@ -803,7 +829,9 @@ export default function Chat() {
     setShowMenu(false);
     unmatch(person.id);
     if (isCloudPartner && cloudMatchId) {
-      deleteCloudMatch(cloudMatchId).catch(() => {});
+      deleteCloudMatch(cloudMatchId).catch(() => {
+        toast.warning(t("雲端解除配對同步失敗", "Cloud unmatch sync failed"));
+      });
     }
     toast(t(`已解除與 ${person.name} 的配對`, `Unmatched with ${tx(person.name)}`));
     nav("/matches");
@@ -813,7 +841,9 @@ export default function Chat() {
     setShowMenu(false);
     toggleBlock(person.id);
     if (isCloudPartner && cloudUserId) {
-      toggleCloudBlock(cloudUserId, person.id, true).catch(() => {});
+      toggleCloudBlock(cloudUserId, person.id, true).catch(() => {
+        toast.warning(t("雲端封鎖狀態同步失敗", "Cloud block sync failed"));
+      });
     }
     toast(t(`已封鎖並舉報 ${person.name}`, `Blocked and reported ${tx(person.name)}`));
     nav("/matches");

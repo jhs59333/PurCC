@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Chat from "@/pages/Chat";
 import Profile from "@/pages/Profile";
@@ -312,7 +312,7 @@ describe("Server-side Liveness Verification & Mutual Verified Chat Badge (#8)", 
     expect(storage.has(expCh.uploadPath)).toBe(false);
   });
 
-  it("Chat displays 雙認證安心標 only when both participants are verified and match is not blind-locked", () => {
+  it("Chat displays 雙認證安心標 only when both participants are verified and match is not blind-locked", async () => {
     const verifiedPartner = PEOPLE.find((p) => p.verified)!;
 
     // 1. User not yet verified -> nudge link shown, mutual badge absent
@@ -334,6 +334,7 @@ describe("Server-side Liveness Verification & Mutual Verified Chat Badge (#8)", 
         </Routes>
       </MemoryRouter>,
     );
+    await screen.findByTestId("coach-stage-badge");
     expect(screen.queryByTestId("mutual-verified-badge")).not.toBeInTheDocument();
     expect(screen.getByTestId("verify-nudge-badge")).toBeInTheDocument();
     view1.unmount();
@@ -347,6 +348,7 @@ describe("Server-side Liveness Verification & Mutual Verified Chat Badge (#8)", 
         </Routes>
       </MemoryRouter>,
     );
+    await screen.findByTestId("coach-stage-badge");
     expect(screen.getByTestId("mutual-verified-badge")).toBeInTheDocument();
     expect(screen.getByText(/雙認證安心標/)).toBeInTheDocument();
     view2.unmount();
@@ -373,6 +375,10 @@ describe("Server-side Liveness Verification & Mutual Verified Chat Badge (#8)", 
         </Routes>
       </MemoryRouter>,
     );
+    await screen.findByTestId("coach-stage-badge");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(screen.queryByTestId("mutual-verified-badge")).not.toBeInTheDocument();
   });
 

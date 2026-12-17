@@ -136,6 +136,11 @@ export default function Membership() {
   };
 
   const onPay = async () => {
+    if (authMode === "supabase" && !contractAddr) {
+      toast.info("此網路的正式智能合約尚未部署，雲端帳號請待合約上鏈後再進行扣款升級");
+      setStep("select");
+      return;
+    }
     if (!hasWallet() || !contractAddr) {
       setStep("paying");
       window.setTimeout(() => {
@@ -441,7 +446,7 @@ export default function Membership() {
               <div className="text-6xl animate-heart-beat">🎉</div>
               <h2 className="text-2xl font-black text-gradient">付款成功</h2>
               <p className="text-sm text-muted-foreground">已升級到 {sel.name}</p>
-              {txHash && chain && (
+              {txHash && chain && contractAddr ? (
                 <a
                   href={`${chain.explorer}/tx/${txHash}`}
                   target="_blank"
@@ -450,6 +455,12 @@ export default function Membership() {
                 >
                   {txHash.slice(0, 14)}…{txHash.slice(-8)} ↗
                 </a>
+              ) : (
+                txHash && (
+                  <p className="text-[11px] text-primary-glow/90 font-mono">
+                    憑證編號：{txHash.slice(0, 14)}…{txHash.slice(-8)}
+                  </p>
+                )
               )}
               <div className="rounded-2xl glass p-4 text-left text-sm space-y-2">
                 <p className="text-xs text-muted-foreground">解鎖功能</p>
